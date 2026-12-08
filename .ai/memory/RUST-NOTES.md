@@ -98,3 +98,20 @@
 - 一句话讲清：测试握着 `mpsc::Sender`，mock 把 `Receiver` 当响应体，测试想让后端吐什么、什么时候吐，就 send 什么。
   Receiver 只能有一个主人，放在 `Arc<Mutex<Option<..>>>` 里，处理函数用 `.take()` 把它拿走（留下 None）。
   Receiver 被丢弃后 `send` 返回错误，测试据此判断后端连接已被取消。
+
+## 2026-12-08 · `Map::entry(..).or_insert_with(..)`：「没有才插入」
+- 在哪用到：`src/rewrite.rs` 的 `rewrite_request`（采样参数补缺省）
+- 一句话讲清：`request.entry(key).or_insert_with(|| value.clone())` 一次查找就完成「键不存在才插入」，
+  存在就什么都不做——正好对应「调用方给了的参数不覆盖」。闭包版本只在真要插入时才 clone。
+- 容易踩的点：`insert` 会无条件覆盖；写「补缺省」时用错成 `insert` 就违反了硬约束。
+
+## 2026-12-08 · serde 的 `#[serde(default)]` 与任意 TOML 值
+- 在哪用到：`src/config.rs` 的 `Alias::drop_fields` / `Alias::sampling`
+- 一句话讲清：字段上标 `#[serde(default)]`，TOML 里不写时用该类型的 `Default`（空 Vec、空 BTreeMap）。
+  `sampling` 的值类型直接用 `serde_json::Value`：serde 能把 TOML 的数字、字符串、布尔反序列化成它，
+  之后原样插进请求 JSON，不用为每个采样参数写一个字段。
+
+## 2026-12-08 · `if let Value::Object(map) = &mut request`
+- 在哪用到：`src/proxy.rs` 改写请求处
+- 一句话讲清：对 `&mut` 引用做模式匹配，拿到的 `map` 是 `&mut Map`——借用枚举内部的数据并原地修改，
+  不把它从 `request` 里拿出来。改完 `request` 本身就是新内容。

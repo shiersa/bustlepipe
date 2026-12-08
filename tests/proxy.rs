@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 /// - local-openai-only → mock，只声明 openai 协议
 /// - local-422 / local-raw → mock 的特殊行为（见 common::mock_handler）
 /// - local-dead → 连不上的后端
+/// - local-rw → mock，带请求改写配置（思考默认关、剔除 enable_mtp、补采样参数）
 async fn setup() -> String {
     let mock = common::spawn_mock_backend().await;
     let dead = common::dead_backend_url().await;
@@ -49,6 +50,13 @@ async fn setup() -> String {
         [aliases.local-dead]
         backend = "dead"
         model = "model-a"
+
+        [aliases.local-rw]
+        backend = "mock"
+        model = "model-rw"
+        thinking_default = false
+        drop_fields = ["enable_mtp"]
+        sampling = {{ temperature = 1.0, top_p = 0.95, top_k = 20 }}
         "#
     );
     common::spawn_bustlepipe(&config).await
@@ -341,4 +349,74 @@ async fn invalid_json_and_missing_model_are_400() {
     assert_eq!(status, 400);
     assert_eq!(body["type"], "error");
     assert!(body["error"]["message"].as_str().unwrap().contains("model"));
+}
+
+// ---- 请求改写（思考开关、采样参数补缺省、剔除无效字段） ----
+
+#[tokio::test]
+async fn request_rewrite_applies_on_both_protocols() {
+    let base = setup().await;
+    for path in ["/v1/chat/completions", "/v1/messages"] {
+        let (status, body) = post_json(
+            &format!("{base}{path}"),
+            &json!({"model": "local-rw", "max_tokens": 5, "messages": [],
+                    "temperature": 0.3, "enable_mtp": true}),
+        )
+        .await;
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(
+            body["received"]["body"],
+            json!({
+                "model": "model-rw",
+                "max_tokens": 5,
+                "messages": [],
+                "temperature": 0.3,       // 调用方给了，不覆盖
+                "top_p": 0.95,            // 补缺省
+                "top_k": 20,              // 补缺省
+                "enable_thinking": false  // 调用方没表达偏好 → 注入别名默认值
+                // enable_mtp 已剔除
+            }),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn caller_thinking_choice_is_not_overridden() {
+    let base = setup().await;
+    let (_, body) = post_json(
+        &format!("{base}/v1/messages"),
+        &json!({"model": "local-rw", "max_tokens": 5, "messages": [],
+                "thinking": {"type": "enabled", "budget_tokens": 2048}}),
+    )
+    .await;
+    let received = &body["received"]["body"];
+    assert_eq!(
+        received["thinking"],
+        json!({"type": "enabled", "budget_tokens": 2048})
+    );
+    assert!(
+        received.get("enable_thinking").is_none(),
+        "不应再注入默认值"
+    );
+
+    let (_, body) = post_json(
+        &format!("{base}/v1/chat/completions"),
+        &json!({"model": "local-rw", "messages": [], "reasoning_effort": "high"}),
+    )
+    .await;
+    let received = &body["received"]["body"];
+    assert_eq!(received["reasoning_effort"], "high");
+    assert!(received.get("enable_thinking").is_none());
+}
+
+#[tokio::test]
+async fn alias_without_rewrite_config_forwards_request_untouched() {
+    let base = setup().await;
+    let request = json!({"model": "local-main", "messages": [], "enable_mtp": true});
+    let (_, body) = post_json(&format!("{base}/v1/chat/completions"), &request).await;
+    assert_eq!(
+        body["received"]["body"],
+        json!({"model": "model-a", "messages": [], "enable_mtp": true})
+    );
 }

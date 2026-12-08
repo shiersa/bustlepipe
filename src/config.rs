@@ -90,6 +90,16 @@ pub struct Alias {
     pub model: String,
     /// `/v1/models` 里报告的上下文长度。没写就不报。
     pub context_length: Option<u64>,
+    /// 调用方没表达思考偏好时，注入 `enable_thinking = <这个值>`。没写就不注入，交给后端默认。
+    pub thinking_default: Option<bool>,
+    /// 从请求顶层剔除的字段（后端静默接受但不生效、或会出错的字段）。调用方给了也剔除。
+    /// `#[serde(default)]`：TOML 里不写时用 `Vec::default()`，即空列表。
+    #[serde(default)]
+    pub drop_fields: Vec<String>,
+    /// 采样参数默认值：请求顶层没有这个键才补上；调用方给了的不覆盖。
+    /// 值用 `serde_json::Value` 存：TOML 的数字、字符串、布尔都能直接放进请求 JSON。
+    #[serde(default)]
+    pub sampling: BTreeMap<String, serde_json::Value>,
 }
 
 /// 一次别名查询的结果。
@@ -191,6 +201,24 @@ impl Config {
                 return Err(ConfigError::Invalid(format!(
                     "别名 `{name}` 指向后端 `{}`，但 [backends] 里没有它",
                     alias.backend
+                )));
+            }
+            // model 由 bustlepipe 自己管，不允许被剔除或被「补缺省」。
+            if alias.drop_fields.iter().any(|f| f == "model")
+                || alias.sampling.contains_key("model")
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "别名 `{name}`：drop_fields / sampling 里不能出现 `model`"
+                )));
+            }
+            // 同一个字段既剔除又补缺省，结果取决于执行顺序，说明配置写错了。
+            if let Some(f) = alias
+                .drop_fields
+                .iter()
+                .find(|f| alias.sampling.contains_key(f.as_str()))
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "别名 `{name}`：字段 `{f}` 同时出现在 drop_fields 和 sampling 里"
                 )));
             }
         }
@@ -340,6 +368,50 @@ mod tests {
     fn rejects_reserved_local_alias() {
         let text = format!("{SAMPLE}\n[aliases.local]\nbackend = \"a\"\nmodel = \"m\"\n");
         assert_invalid(&text, "保留名");
+    }
+
+    #[test]
+    fn parses_rewrite_settings() {
+        let text = SAMPLE.replace(
+            "context_length = 1000",
+            "context_length = 1000\n\
+             thinking_default = false\n\
+             drop_fields = [\"enable_mtp\"]\n\
+             sampling = { temperature = 1.0, top_k = 20 }",
+        );
+        let c = Config::from_toml_str(&text).unwrap();
+        let a = &c.aliases["local-main"];
+        assert_eq!(a.thinking_default, Some(false));
+        assert_eq!(a.drop_fields, vec!["enable_mtp"]);
+        assert_eq!(a.sampling["temperature"], serde_json::json!(1.0));
+        assert_eq!(a.sampling["top_k"], serde_json::json!(20));
+        // 没写这些键的别名取默认：不注入、不剔除、不补。
+        let b = &c.aliases["local-think"];
+        assert_eq!(b.thinking_default, None);
+        assert!(b.drop_fields.is_empty() && b.sampling.is_empty());
+    }
+
+    #[test]
+    fn rejects_model_in_drop_fields_or_sampling() {
+        let text = SAMPLE.replace(
+            "context_length = 1000",
+            "context_length = 1000\ndrop_fields = [\"model\"]",
+        );
+        assert_invalid(&text, "model");
+        let text = SAMPLE.replace(
+            "context_length = 1000",
+            "context_length = 1000\nsampling = { model = \"x\" }",
+        );
+        assert_invalid(&text, "model");
+    }
+
+    #[test]
+    fn rejects_field_both_dropped_and_defaulted() {
+        let text = SAMPLE.replace(
+            "context_length = 1000",
+            "context_length = 1000\ndrop_fields = [\"top_k\"]\nsampling = { top_k = 20 }",
+        );
+        assert_invalid(&text, "top_k");
     }
 
     #[test]

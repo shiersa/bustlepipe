@@ -42,5 +42,39 @@
   后端 SSE 的 JSON 带 `", "` 空格风格，与非流式的紧凑风格不同，bustlepipe 只重写含 model 的行，其余行逐字节透传。
   未测：真实 Claude Code 对空 signature 的反应（留待验收标准 2）。
 
-## D-9 · 全局开了思考的后端能否按请求关闭思考 [待实测]
+## D-9 · 全局开了思考的后端能否按请求关闭思考 [已实测 2026-12-08]
 - 背景：有后端在启动参数里全局开了思考。关不掉就如实透传，不假装能关。
+- 分析（2026-12-08，直连两个当前 mlx-vlm 后端实测 + 读源码）：**能关**。源码里思考开关的优先级是
+  请求的 `enable_thinking`（布尔）> 请求的 `reasoning` / `reasoning_effort`（`none`/`off`/`disabled`/`false`/`0` 视为关，其他值视为开）
+  > 服务端启动参数；Anthropic 端点把 `thinking.type` 映射成 `enable_thinking`（`enabled`/`adaptive` 开，`disabled` 关），
+  `budget_tokens` 映射成 `thinking_budget`。两个版本这段逻辑相同。
+  实测（全局开思考的后端）：不指定 → 思考，35 个输出 token；`enable_thinking:false`、`reasoning_effort:"none"`、
+  Anthropic `thinking:{"type":"disabled"}` 三种写法都关掉了思考（2 个 token，无 reasoning / thinking 块）。
+  另一个后端（启动未开思考）不指定时不思考；`reasoning_effort:"high"`、`enable_thinking:true`、
+  Anthropic `thinking:{"type":"enabled"}` 都能打开。
+  结论：当前两个后端都原生认调用方的统一写法（OpenAI `reasoning_effort`、Anthropic `thinking`），开关两个方向都按请求生效。
+
+## D-10 · 请求改写的形态：思考默认值、采样补缺省、思考写法改写 [已裁决 2026-12-08]
+- 背景：D-9 实测表明当前两个后端都原生认调用方的统一写法，且开关两个方向都按请求生效；
+  不给采样参数时后端已按模型推荐值采样（见 PITFALLS 2026-12-08 backend 条）。
+- 选项：
+  1. 思考默认值：A 调用方没表达偏好时按别名显式注入 `enable_thinking` / B 不注入，交给后端默认
+  2. 采样补缺省：A 按模型推荐值显式补 / B 真实配置先不填
+  3. 思考写法改写：A 只原样透传，遇到写法不同的后端再按实测加改写方式 / B 现在就加 `enable_thinking` 改写
+- 裁决：用户 2026-12-08 选 1A、2A、3A。理由：别名含义写在 bustlepipe 配置里，换模型时不随后端默认值漂移；
+  不按猜测实现没测过的后端写法。
+- 实现：别名配置 `thinking_default`（布尔，可省）、`drop_fields`、`[aliases.<名>.sampling]`。
+  「调用方表达了思考偏好」= 请求含 `enable_thinking` / `reasoning_effort` / `reasoning` / `thinking` /
+  `chat_template_kwargs.enable_thinking` 任一。
+- 复议条件：接入思考写法不同的后端（例如只认 `chat_template_kwargs` 的后端），或调用方需要别的思考字段语义。
+
+## D-11 · 采样参数要不要按「是否思考」分两组 [未决]
+- 背景：D-10 的实现里每个别名只有一组 `sampling`。有些模型对「思考」和「不思考」两种模式推荐不同的采样参数
+  （例如 Qwen3 系列模型卡给过两组推荐值；具体数值以各模型卡为准，未逐一核实）。别名换成这类模型后，
+  一组 `sampling` 只能照顾一种模式。当前两个后端的模型各只给一组推荐值，暂无影响。
+- 选项：A 维持一组；需要时由调用方自己传采样参数 / B 增加 `[aliases.<名>.sampling_thinking]`：
+  bustlepipe 能确定这次请求要思考时（调用方显式开启，或注入的默认值为开），用它覆盖 `sampling` 里的同名键
+- 判据：真的要把别名换成「两种模式推荐值不同」的模型时再定。
+- 分析（2026-12-08）：B 的难点是「能否确定这次要思考」：调用方写 `reasoning_effort:"low"` 之类时，
+  后端视为开启（D-9 源码分析），bustlepipe 需复刻这套判断；判断与后端不一致时会补错参数。
+  A 不增加复杂度，代价是换模型后默认采样只对一种模式最优。

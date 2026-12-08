@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::config::Protocol;
 use crate::errors::{ErrorKind, ProxyError};
-use crate::rewrite::rewrite_json_body;
+use crate::rewrite::{rewrite_json_body, rewrite_request};
 use crate::server::AppState;
 use crate::sse;
 
@@ -117,9 +117,16 @@ async fn try_forward(
         ));
     }
 
-    // 5. 改写请求：model 换成后端真实 id。（思考开关、采样参数等改写在第 4 步加。）
-    //    能走到这里说明 request 是带字符串 model 的对象，索引赋值不会出错。
-    request["model"] = Value::String(resolved.alias.model.clone());
+    // 5. 改写请求：model 换成后端真实 id，再按别名配置剔除字段、补采样参数、注入思考默认值。
+    //    能走到这里说明 request 是带字符串 model 的对象（第 2 步已检查）。
+    //    `if let Value::Object(map) = &mut request`：拿到对象内部 Map 的可变借用，原地修改。
+    if let Value::Object(map) = &mut request {
+        map.insert(
+            "model".to_string(),
+            Value::String(resolved.alias.model.clone()),
+        );
+        rewrite_request(map, resolved.alias);
+    }
     // 序列化回字节。Value 序列化不会失败（键都是字符串），所以这里 expect 是安全的。
     let new_body = serde_json::to_vec(&request).expect("serializing a JSON Value cannot fail");
 

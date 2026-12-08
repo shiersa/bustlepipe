@@ -23,13 +23,31 @@ protocols = ["openai", "anthropic"]
 # ---- 别名 ----
 # 按用途命名（local-<用途>），换模型时只改这里，调用方不用改。
 # model 是后端认的真实 model id；context_length 会出现在 /v1/models 里（可省略）。
+#
+# 请求改写（都可省略；调用方给了的参数一律不覆盖，drop_fields 除外）：
+# - thinking_default：调用方没表达思考偏好时（请求里没有 enable_thinking / reasoning_effort /
+#   reasoning / thinking / chat_template_kwargs.enable_thinking），注入 enable_thinking = 这个值。
+#   不写就不注入，交给后端默认。
+# - drop_fields：从请求顶层剔除的字段（后端静默接受但不生效的字段等），调用方给了也剔除。
+# - [aliases.<名字>.sampling]：采样参数默认值，请求里没有这个键才补上，键名即请求字段名。
 
 [aliases.local-main]
 backend = "backend-a"
 model = "example-org/example-model-a"
 context_length = 32768
+thinking_default = false
+drop_fields = ["example_unsupported_field"]
+
+[aliases.local-main.sampling]
+temperature = 0.7
+top_p = 0.9
 
 [aliases.local-think]
 backend = "backend-b"
 model = "example-org/example-model-b"
 context_length = 32768
+thinking_default = true
+
+[aliases.local-think.sampling]
+temperature = 0.7
+top_p = 0.9
