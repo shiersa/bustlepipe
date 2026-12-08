@@ -32,3 +32,13 @@
 - 对策：裁决见 DECISIONS D-12。冒烟脚本的思考开关检查改用 `enable_thinking` 布尔值；
   非 200 时打印状态码和错误信息，不再显示成 `null`。
 - 复发：首次
+
+## 2026-12-08 · backend | 开了投机解码（MTP drafter）的后端遇到结构化输出直接 500，Claude Code 会反复重试
+- 现象：Claude Code 经 bustlepipe 连开思考的别名，主对话（流式）正常，但日志里有 10 次 0.02–0.04s 的 500，
+  均为非流式 `/v1/messages`；Claude Code 按 0.5/1/2/4/8/16s 退避重试。另一个别名同样使用无此现象。
+- 根因：后端 Anthropic 端点把请求的 `output_config.format`（`type: json_schema`）转成 `response_format`，
+  而该后端启动时挂了 MTP 草稿模型做投机解码，二者不兼容：`ValueError: Structured response_format is not supported with speculative decoding.`
+  没开投机解码的后端同样请求返回 200 和合法 JSON。去掉 `output_config` 后能 200，但输出是普通文本而非 JSON。
+  Claude Code 哪个功能发的这些请求未核实（推测是会话标题之类的后台辅助请求）。
+- 对策：见 DECISIONS D-13。排查后端 500 时直接看后端自己的 stderr 日志（路径见 .ai/local-env.md），bustlepipe 日志不记内容。
+- 复发：首次
