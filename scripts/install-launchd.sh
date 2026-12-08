@@ -4,7 +4,7 @@
 # 用法：bash scripts/install-launchd.sh
 #   BUSTLEPIPE_LABEL  launchd 标签，默认 com.shiersa.bustlepipe
 #
-# 做的事：cargo build --release → 渲染 deploy/bustlepipe.plist.template 到 ~/Library/LaunchAgents/
+# 做的事：cargo build --release → bustlepipe check 校验配置 → 渲染 deploy/bustlepipe.plist.template 到 ~/Library/LaunchAgents/
 #        → bootout 旧服务（若有）→ bootstrap 新服务 → 等端口起来。
 # 卸载：launchctl bootout gui/$(id -u)/<标签> && rm ~/Library/LaunchAgents/<标签>.plist
 #
@@ -24,6 +24,9 @@ DOMAIN="gui/$(id -u)"
 
 echo "== 构建 release"
 (cd "$REPO" && cargo build --release)
+
+echo "== 校验配置"
+"$BIN" check --config "$CONFIG"
 
 echo "== 渲染 $PLIST"
 mkdir -p "$LOG_DIR" "$(dirname "$PLIST")"

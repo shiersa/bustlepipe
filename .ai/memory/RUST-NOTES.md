@@ -133,3 +133,15 @@
 - 一句话讲清：`request.remove("reasoning_effort")` 把值从 map 里移出来，返回 `Option<Value>`。
   之后不管走哪条分支，「字段已经不在了」是默认状态；只有查表命中时才 `insert` 回去。
   这样「表外的值不透传」不需要额外的删除代码，也不会忘删。
+
+## 2026-12-08 · 手写命令行解析：迭代器的 `while let ... = it.next()`
+- 在哪用到：`src/cli.rs` 的 `parse`
+- 一句话讲清：`for arg in args` 每轮只能拿一个参数；`--config <路径>` 要「当前参数 + 下一个参数」，
+  所以改成 `let mut args = args.into_iter(); while let Some(arg) = args.next() { .. args.next() .. }`，
+  在循环体里多推进一步。参数类型写成 `impl IntoIterator<Item = String>`，`main` 传 `std::env::args().skip(1)`，测试直接传 Vec。
+- 容易踩的点：`match arg.as_str()` 才能拿 `String` 和字符串字面量比较；带守卫的分支 `"check" if 条件 =>` 让「子命令只能在最前面」这条规则写在 match 里。
+
+## 2026-12-08 · `Option::or_else` 与 `ExitCode::from`
+- 在哪用到：`src/main.rs`
+- 一句话讲清：`cli.config.or_else(config::default_path)`：有 `--config` 就用它，没有才调用函数算默认路径（函数名本身就能当闭包传）。
+  `ExitCode::from(2)` 返回指定退出码；用法错误用 2、运行错误用 1 是命令行工具的惯例，脚本可以据此区分。
