@@ -30,6 +30,11 @@
 
 ## D-8 · 各后端 `/v1/messages` 的实际行为 [待实测]
 - 背景：后端源码里有 Anthropic 端点，只核实了存在，未测流式、tool_use、count_tokens 的实际表现。
+- 分析（2026-12-08，经 bustlepipe 非流式转发实测，两个当前后端都测了）：`/v1/messages` 非流式正常，
+  响应是标准 Anthropic 格式，顶层 `model` 为字符串；`?beta=true` 查询串不影响；非流式 tool_use 正常
+  （返回 `tool_use` 块，`stop_reason: "tool_use"`）；`count_tokens` 正常，返回 `{"input_tokens": N}`。
+  全局开思考的后端在 Anthropic 响应里给出 `{"type":"thinking","thinking":...,"signature":""}` 块（signature 为空串）。
+  **流式尚未测**（bustlepipe 第 3 步做完 SSE 后补），故仍为 [待实测]。
 
 ## D-9 · 全局开了思考的后端能否按请求关闭思考 [待实测]
 - 背景：有后端在启动参数里全局开了思考。关不掉就如实透传，不假装能关。
