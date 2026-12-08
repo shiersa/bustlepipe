@@ -1,0 +1,10 @@
+# 构建产物
+/target/
+
+# 本机事实，永不提交（见 CLAUDE.md §三）
+.ai/local-env.md
+
+# 本地真实配置误放进仓库时兜底
+/config.toml
+
+.DS_Store

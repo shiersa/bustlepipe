@@ -1,0 +1,11 @@
+[package]
+name = "bustlepipe"
+version = "0.1.0"
+edition = "2024"
+description = "Alias-routing proxy in front of local MLX inference servers"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/shiersa/bustlepipe"
+# 第一版不发布到 crates.io（DECISIONS D-7 未决）；防止误执行 cargo publish
+publish = false
+
+[dependencies]
