@@ -1,3 +1,48 @@
-fn main() {
-    println!("Hello, world!");
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use bustlepipe::config::{self, Config};
+use bustlepipe::server;
+
+/// `#[tokio::main]` 宏把 `async fn main` 改写成：先建一个 tokio 多线程运行时，
+/// 再在里面跑这个 async 函数。Rust 标准库本身不带异步运行时，所以需要它。
+///
+/// 返回 `ExitCode` 而不是 panic：出错时打印一行人能读懂的原因，进程以非零码退出，
+/// launchd 的日志里看得到。
+#[tokio::main]
+async fn main() -> ExitCode {
+    let Some(path) = config::default_path() else {
+        eprintln!("bustlepipe: 没有 HOME 环境变量，找不到配置文件");
+        return ExitCode::FAILURE;
+    };
+
+    let config = match Config::load(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("bustlepipe: 配置 {}：{e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // `.await` 交出控制权，直到端口绑定完成。
+    let listener = match tokio::net::TcpListener::bind(&config.listen).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("bustlepipe: 监听 {} 失败：{e}", config.listen);
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!(
+        "bustlepipe: 监听 {}，别名 {:?}",
+        config.listen,
+        config.alias_names()
+    );
+
+    // 把 Config 放进 Arc 后交给路由表；从这里起配置只读共享。
+    let app = server::app(Arc::new(config));
+    if let Err(e) = axum::serve(listener, app).await {
+        eprintln!("bustlepipe: 服务异常退出：{e}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }

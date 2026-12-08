@@ -1,0 +1,35 @@
+# bustlepipe 配置示例（占位值）。
+# 真实配置放在 ~/.config/bustlepipe/config.toml，改完后重启服务生效（不做热重载）。
+
+# 监听地址。省略时默认 "0.0.0.0:50090"。
+listen = "0.0.0.0:50090"
+
+# 别名 `local` 指向哪个别名。`local` 是保留名，不能在 [aliases] 里单独定义。
+default_alias = "local-main"
+
+# ---- 后端 ----
+# base_url 不带末尾的 /v1。
+# protocols 写这个后端支持的调用方协议："openai"（/v1/chat/completions）、
+# "anthropic"（/v1/messages）。bustlepipe 只做同协议转发，不支持的协议直接报错。
+
+[backends.backend-a]
+base_url = "http://127.0.0.1:8001"
+protocols = ["openai", "anthropic"]
+
+[backends.backend-b]
+base_url = "http://127.0.0.1:8002"
+protocols = ["openai", "anthropic"]
+
+# ---- 别名 ----
+# 按用途命名（local-<用途>），换模型时只改这里，调用方不用改。
+# model 是后端认的真实 model id；context_length 会出现在 /v1/models 里（可省略）。
+
+[aliases.local-main]
+backend = "backend-a"
+model = "example-org/example-model-a"
+context_length = 32768
+
+[aliases.local-think]
+backend = "backend-b"
+model = "example-org/example-model-b"
+context_length = 32768
