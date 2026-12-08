@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 /// - local-openai-only → mock，只声明 openai 协议
 /// - local-422 / local-raw → mock 的特殊行为（见 common::mock_handler）
 /// - local-dead → 连不上的后端
-/// - local-rw → mock，带请求改写配置（思考默认关、剔除 enable_mtp、补采样参数、reasoning_effort 对照表）
+/// - local-rw → mock，带请求改写配置（思考默认关、剔除 enable_mtp 与 output_config.format、补采样参数、reasoning_effort 对照表）
 async fn setup() -> String {
     let mock = common::spawn_mock_backend().await;
     let dead = common::dead_backend_url().await;
@@ -55,7 +55,7 @@ async fn setup() -> String {
         backend = "mock"
         model = "model-rw"
         thinking_default = false
-        drop_fields = ["enable_mtp"]
+        drop_fields = ["enable_mtp", "output_config.format"]
         sampling = {{ temperature = 1.0, top_p = 0.95, top_k = 20 }}
         reasoning_effort_map = {{ high = "high", none = "off" }}
         "#
@@ -438,5 +438,22 @@ async fn alias_without_rewrite_config_forwards_request_untouched() {
     assert_eq!(
         body["received"]["body"],
         json!({"model": "model-a", "messages": [], "enable_mtp": true})
+    );
+}
+
+#[tokio::test]
+async fn nested_drop_field_removes_structured_output_request() {
+    let base = setup().await;
+    let (status, body) = post_json(
+        &format!("{base}/v1/messages"),
+        &json!({"model": "local-rw", "max_tokens": 5, "messages": [],
+                "output_config": {"format": {"type": "json_schema", "schema": {}}, "effort": "low"}}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    // 只删 output_config.format，output_config 里的其他键原样保留。
+    assert_eq!(
+        body["received"]["body"]["output_config"],
+        json!({"effort": "low"})
     );
 }

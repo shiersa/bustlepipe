@@ -145,3 +145,10 @@
 - 在哪用到：`src/main.rs`
 - 一句话讲清：`cli.config.or_else(config::default_path)`：有 `--config` 就用它，没有才调用函数算默认路径（函数名本身就能当闭包传）。
   `ExitCode::from(2)` 返回指定退出码；用法错误用 2、运行错误用 1 是命令行工具的惯例，脚本可以据此区分。
+
+## 2026-12-08 · 递归函数 + `split_once`：按点分路径删嵌套字段
+- 在哪用到：`src/rewrite.rs` 的 `remove_path`
+- 一句话讲清：`path.split_once('.')` 把 `"output_config.format"` 切成 `Some(("output_config", "format"))`，没有点时返回 `None`。
+  函数每次处理第一段，再对下一层对象调用自己（递归），直到只剩最后一段时直接 `remove`。
+- 容易踩的点：往下走要拿下一层的**可变**引用：`if let Some(Value::Object(inner)) = map.get_mut(head)`，
+  这里同时完成了「键存在」和「它是对象」两个判断；借用规则保证递归期间外层 map 不会被别处改动。

@@ -28,7 +28,8 @@ protocols = ["openai", "anthropic"]
 # - thinking_default：调用方没表达思考偏好时（请求里没有 enable_thinking / reasoning_effort /
 #   reasoning / thinking / chat_template_kwargs.enable_thinking），注入 enable_thinking = 这个值。
 #   不写就不注入，交给后端默认。
-# - drop_fields：从请求顶层剔除的字段（后端静默接受但不生效的字段等），调用方给了也剔除。
+# - drop_fields：从请求里剔除的字段（后端静默接受但不生效、或一带上就报错的字段），调用方给了也剔除。
+#   支持点分路径删嵌套字段，例如 "output_config.format"（Anthropic 结构化输出要求）。
 # - [aliases.<名字>.sampling]：采样参数默认值，请求里没有这个键才补上，键名即请求字段名。
 # - [aliases.<名字>.reasoning_effort_map]：OpenAI reasoning_effort 的取值对照表
 #   （调用方的值，小写 → 这个模型的聊天模板认的值）。各模型模板认的取值不同，传了不认的值后端会报错。

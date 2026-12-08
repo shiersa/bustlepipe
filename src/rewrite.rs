@@ -28,7 +28,7 @@ const DISABLED_EFFORTS: &[&str] = &["none", "off", "disabled", "false", "0"];
 /// model 由调用方（proxy）单独处理。
 pub fn rewrite_request(request: &mut Map<String, Value>, alias: &Alias) {
     for field in &alias.drop_fields {
-        request.remove(field);
+        remove_path(request, field);
     }
 
     for (key, value) in &alias.sampling {
@@ -44,6 +44,28 @@ pub fn rewrite_request(request: &mut Map<String, Value>, alias: &Alias) {
     {
         // 两个当前后端的 OpenAI 与 Anthropic 端点都认 `enable_thinking`，且它优先级最高（D-9 实测）。
         request.insert("enable_thinking".to_string(), Value::Bool(default));
+    }
+}
+
+/// 按点分路径删除字段：`"enable_mtp"` 删顶层，`"output_config.format"` 删 `output_config` 对象里的 `format`。
+///
+/// 路径中途不存在、或中间那一层不是对象，就什么都不做——调用方没发这个字段，本来就没什么可删。
+/// 删完后留下的空对象（如 `"output_config": {}`）不再清理，后端把它当作「没有要求」。
+///
+/// 这是一个**递归**函数：每次切掉路径的第一段，对下一层对象调用自己，直到只剩最后一段。
+fn remove_path(map: &mut Map<String, Value>, path: &str) {
+    match path.split_once('.') {
+        // 没有点：已经到最后一段，直接删。
+        None => {
+            map.remove(path);
+        }
+        // 有点：`head` 是这一层的键，`rest` 是剩下的路径。
+        Some((head, rest)) => {
+            // `get_mut` 拿到下一层的可变引用；只有它是对象时才往下走。
+            if let Some(Value::Object(inner)) = map.get_mut(head) {
+                remove_path(inner, rest);
+            }
+        }
     }
 }
 
@@ -256,6 +278,37 @@ mod tests {
         let out = run(json!({"model": "x", "enable_mtp": true, "keep": 1}), &a);
         assert!(out.get("enable_mtp").is_none());
         assert_eq!(out["keep"], 1);
+    }
+
+    #[test]
+    fn drops_nested_field_by_dotted_path() {
+        let a = alias(
+            None,
+            &["output_config.format", "response_format"],
+            json!({}),
+        );
+        let out = run(
+            json!({
+                "output_config": {"format": {"type": "json_schema"}, "effort": "high"},
+                "response_format": {"type": "json_object"},
+                "keep": 1
+            }),
+            &a,
+        );
+        // 只删指定的那一个嵌套键，同一对象里的其他键保留。
+        assert_eq!(out, json!({"output_config": {"effort": "high"}, "keep": 1}));
+    }
+
+    #[test]
+    fn dotted_path_is_noop_when_missing_or_not_object() {
+        let a = alias(None, &["output_config.format"], json!({}));
+        for request in [
+            json!({"keep": 1}),
+            json!({"output_config": "not an object"}),
+            json!({"output_config": {"other": 1}}),
+        ] {
+            assert_eq!(run(request.clone(), &a), request);
+        }
     }
 
     #[test]

@@ -92,7 +92,8 @@ pub struct Alias {
     pub context_length: Option<u64>,
     /// 调用方没表达思考偏好时，注入 `enable_thinking = <这个值>`。没写就不注入，交给后端默认。
     pub thinking_default: Option<bool>,
-    /// 从请求顶层剔除的字段（后端静默接受但不生效、或会出错的字段）。调用方给了也剔除。
+    /// 从请求里剔除的字段（后端静默接受但不生效、或会出错的字段）。调用方给了也剔除。
+    /// 支持点分路径删嵌套字段，如 `output_config.format`（键名本身含点的字段无法表达）。
     /// `#[serde(default)]`：TOML 里不写时用 `Vec::default()`，即空列表。
     #[serde(default)]
     pub drop_fields: Vec<String>,
@@ -228,6 +229,16 @@ impl Config {
                         "别名 `{name}`：reasoning_effort_map 里 `{key}` 的值不能为空"
                     )));
                 }
+            }
+            // 点分路径不能有空段（`a..b`、`.a`、`a.`），否则永远匹配不上，多半是笔误。
+            if let Some(f) = alias
+                .drop_fields
+                .iter()
+                .find(|f| f.split('.').any(|seg| seg.is_empty()))
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "别名 `{name}`：drop_fields 里的 `{f}` 有空段"
+                )));
             }
             // 同一个字段既剔除又补缺省，结果取决于执行顺序，说明配置写错了。
             if let Some(f) = alias
@@ -421,6 +432,17 @@ mod tests {
             "context_length = 1000\nsampling = { model = \"x\" }",
         );
         assert_invalid(&text, "model");
+    }
+
+    #[test]
+    fn rejects_drop_field_with_empty_segment() {
+        for bad in ["a..b", ".a", "a.", ""] {
+            let text = SAMPLE.replace(
+                "context_length = 1000",
+                &format!("context_length = 1000\ndrop_fields = [\"{bad}\"]"),
+            );
+            assert_invalid(&text, "空段");
+        }
     }
 
     #[test]
