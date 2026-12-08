@@ -23,7 +23,13 @@
 ## D-5 · 配置热重载 [未决]
 - 背景：第一版改配置后 `launchctl kickstart -k` 重启生效。
 
-## D-6 · svcboard（本机服务看板）接入 bustlepipe [未决]
+## D-6 · svcboard（本机服务看板）接入 bustlepipe [已裁决 2026-12-08]
+- 分析（2026-12-08）：svcboard 按端口段自动发现服务，bustlepipe 已在扫描范围内；它探测 `/v1/models` 能拿到别名，
+  所以接入只需改 svcboard 一侧，bustlepipe 不用新增端点。
+- 裁决：用户 2026-12-08 要求做。做法：只改 svcboard（本机工具，不在本仓库）——bustlepipe 行显示全部别名及指向
+  （读 `bustlepipe check` 的摘要）和访问日志近一小时统计（总数、按别名、4xx/5xx、流中断、最近一条）；
+  后端行标注被哪些别名指向。bustlepipe 本身不改。
+- 复议条件：看板需要日志里没有的信息（例如实时在途请求数），那时再考虑给 bustlepipe 加状态端点，另开条目。
 
 ## D-7 · 是否发布到 crates.io [未决]
 - 背景：名字 2026-12-08 查过未被占用；第一版不发布。
@@ -117,3 +123,14 @@
   但硬约束 4 明确允许「按配置剔除无效字段」，对这个后端而言该字段确实无效。
 - 裁决：用户 2026-12-08 选 B：`drop_fields` 支持点分路径剔除嵌套字段，在开了投机解码的别名上剔除结构化输出要求。
 - 复议条件：调用方因拿不到 JSON 而出现明显故障，或后端开始支持投机解码下的结构化输出。
+
+## D-14 · 日志轮转怎么做 [已裁决 2026-12-08]
+- 背景：日志由 launchd 重定向到单个文件，原来不轮转（用户迁移时说先不处理）；用户 2026-12-08 要求做。
+- 选项：
+  A bustlepipe 自己打开日志文件、按大小轮转（要改 Rust 代码，进程内多一套文件管理；launchd 的 stdout 仍要另指一处收 panic）。
+  B 系统 newsyslog：配置放 `/etc/newsyslog.d/` 要 root；默认改名轮转，进程会继续写旧文件，需另配信号，bustlepipe 不处理信号。
+  C launchd 定时任务跑脚本「超过阈值就复制 + 截断」：不改代码、不要 root；复制与截断之间写入的行会丢。
+- 分析（2026-12-08）：实测 launchd 以 O_APPEND 打开日志（见 PITFALLS 同日 deploy 条），C 可行且最简单。
+- 裁决：用户要求做轮转，方案未指定，agent 按「不改代码、不要 root」选 C：`scripts/rotate-log.sh`
+  （默认超过 10 MB 轮转、保留 5 份），`deploy/bustlepipe-logrotate.plist.template` 每小时跑一次，`install-launchd.sh` 一并安装。
+- 复议条件：丢行成为问题（例如要靠日志做计费或审计），或日志量大到每小时检查不够及时。

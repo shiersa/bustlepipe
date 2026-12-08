@@ -180,6 +180,12 @@ tail -f ~/Library/Logs/bustlepipe/bustlepipe.log              # 看日志
 
 流式请求在流结束时才写日志，`stream=` 标明结局：`done`、`backend_error` 或 `client_disconnected`。
 
+**日志轮转**：安装脚本同时装一个 launchd 定时任务（标签 `<标签>.logrotate`），每小时运行一次
+[`scripts/rotate-log.sh`](scripts/rotate-log.sh)。日志超过 10 MB 时，脚本把内容复制到 `bustlepipe.log.1`
+（旧的依次后移，保留 5 份），再把原文件清空。阈值和保留份数可用 `BUSTLEPIPE_LOG_MAX_BYTES`、`BUSTLEPIPE_LOG_KEEP` 调整。
+采用复制再清空而不是改名，是因为 launchd 打开日志时用的是追加模式，改名后进程仍会写旧文件。
+代价是复制和清空之间写入的极少几行会丢失。
+
 > **安全提示**：默认监听 `0.0.0.0` 且不鉴权，局域网内任何机器都能访问。只在可信网络里使用，
 > 或把 `listen` 改成 `127.0.0.1:50090`。
 

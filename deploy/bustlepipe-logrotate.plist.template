@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  bustlepipe 日志轮转的 launchd 定时任务模板。由 scripts/install-launchd.sh 渲染安装，
+  __LABEL__ / __REPO__ / __LOG_DIR__ 会被替换成本机的值。
+  每小时（以及加载时）跑一次 scripts/rotate-log.sh；日志没超过阈值时什么也不做。
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>__LABEL__.logrotate</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__REPO__/scripts/rotate-log.sh</string>
+        <string>__LOG_DIR__/bustlepipe.log</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartInterval</key>
+    <integer>3600</integer>
+
+    <!-- 轮转脚本自己的输出（每次轮转一行、出错信息）。 -->
+    <key>StandardOutPath</key>
+    <string>__LOG_DIR__/logrotate.log</string>
+    <key>StandardErrorPath</key>
+    <string>__LOG_DIR__/logrotate.log</string>
+</dict>
+</plist>

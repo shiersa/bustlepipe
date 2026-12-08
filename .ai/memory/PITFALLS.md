@@ -42,3 +42,17 @@
   Claude Code 哪个功能发的这些请求未核实（推测是会话标题之类的后台辅助请求）。
 - 对策：见 DECISIONS D-13。排查后端 500 时直接看后端自己的 stderr 日志（路径见 .ai/local-env.md），bustlepipe 日志不记内容。
 - 复发：首次
+
+## 2026-12-08 · deploy | bash 字符串里 `$变量` 紧跟全角标点时报 unbound variable
+- 现象：`echo "已轮转 $LOG（$size 字节）"` 在 `set -u` 下报 `LOG�: unbound variable`；同样的写法也潜伏在 `install-launchd.sh`
+  「缺少配置文件」那条提示里（只在配置缺失时才触发，平时测不到）。
+- 根因：bash 在 UTF-8 locale 下把全角字符的字节当成变量名的一部分，`$LOG（` 被解析成一个不存在的变量。
+- 对策：脚本里变量后面紧跟非 ASCII 字符时一律写 `${变量}`。可以用 `grep -rnE '\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]' scripts/` 扫一遍。
+- 复发：同根因第 2 次（第 1 次是写 `scripts/smoke.sh` 时，当时修了但没记账）。按账本规则提议写进内核（CLAUDE.md §五），待用户确认。
+
+## 2026-12-08 · deploy | launchd 以追加模式打开 StandardOutPath，日志可以「复制 + 截断」轮转
+- 现象：需要给 launchd 托管的 bustlepipe 日志做轮转，但日志文件由 launchd 打开后交给进程当 stdout/stderr，进程自己不知道文件名。
+- 根因：改名轮转（newsyslog 默认做法）后进程仍写旧文件；只有 O_APPEND 打开的文件截断后才不会在原偏移处留下空洞（一串 NUL）。
+- 对策：实测 2026-12-08：截断后下一行从字节 0 开始写、无 NUL，说明 launchd 用 O_APPEND 打开；于是用 `scripts/rotate-log.sh` 复制 + 截断，
+  由 launchd 定时任务每小时跑一次（见 DECISIONS D-14）。复制与截断之间的写入会丢，访问日志可接受。
+- 复发：首次
