@@ -22,3 +22,13 @@
   另外，不给采样参数与显式给模型推荐值（1.0 / 0.95 / 20）的输出一致，说明当前后端已按模型的 generation_config 取默认值。
 - 对策：验证采样相关行为时要带不同的 `seed` 来对比，不能靠「多发几次看变不变」。这是后端行为，bustlepipe 不处理。
 - 复发：首次
+
+## 2026-12-08 · backend | `reasoning_effort` 的可选值因模型而异，传了模板不认的值后端直接 500
+- 现象：冒烟脚本里一个别名传 `reasoning_effort:"high"`、另一个传 `"none"`，后端 0.03s 内返回 500，
+  `{"detail":"... Unexpected reasoning effort ..."}`。
+- 根因：取值校验在**模型的聊天模板**里，不在 mlx-vlm 里。当前一个模型模板只认 `xhigh/high/low/off`，
+  另一个只认 `xhigh/medium/low`。mlx-vlm 只把 `none/off/disabled/false/0` 当作「关」并不把它传给模板（所以 `none` 在后者上反而能用），
+  其余值原样塞给模板。D-9 实测时恰好只用了各自认得的值，没暴露出来。
+- 对策：裁决见 DECISIONS D-12。冒烟脚本的思考开关检查改用 `enable_thinking` 布尔值；
+  非 200 时打印状态码和错误信息，不再显示成 `null`。
+- 复发：首次

@@ -1,4 +1,5 @@
 use bustlepipe::config::{self, Config};
+use bustlepipe::log;
 use bustlepipe::server;
 use std::process::ExitCode;
 
@@ -30,16 +31,18 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    eprintln!(
-        "bustlepipe: 监听 {}，别名 {:?}",
+    log::info(&format!(
+        "bustlepipe {} 监听 {}，配置 {}，别名 {:?}",
+        env!("CARGO_PKG_VERSION"),
         config.listen,
+        path.display(),
         config.alias_names()
-    );
+    ));
 
     // AppState::new 把 Config 放进 Arc、建好 HTTP 客户端；从这里起配置只读共享。
     let app = server::app(server::AppState::new(config));
     if let Err(e) = axum::serve(listener, app).await {
-        eprintln!("bustlepipe: 服务异常退出：{e}");
+        log::info(&format!("bustlepipe 服务异常退出：{e}"));
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS

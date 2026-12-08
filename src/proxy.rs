@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::config::Protocol;
 use crate::errors::{ErrorKind, ProxyError};
+use crate::log::RequestLog;
 use crate::rewrite::{rewrite_json_body, rewrite_request};
 use crate::server::AppState;
 use crate::sse;
@@ -65,6 +66,7 @@ async fn try_forward(
     uri: &Uri,
     headers: &HeaderMap,
     body: &[u8],
+    log: &mut RequestLog,
 ) -> Result<Response, ProxyError> {
     // 1. 解析请求体。`map_err` 把 serde_json 的错误换成我们自己的错误类型，`?` 再把它返回。
     let mut request: Value = serde_json::from_slice(body).map_err(|e| {
@@ -92,6 +94,8 @@ async fn try_forward(
             err
         })?;
 
+    log.requested = Some(requested.clone());
+
     // 3. 查别名。查不到就 404，绝不回落。
     let Some(resolved) = state.config.resolve(&requested) else {
         let mut err = ProxyError::new(
@@ -104,6 +108,9 @@ async fn try_forward(
         err.extra = Some(("available_aliases", state.config.alias_names().into()));
         return Err(err);
     };
+
+    log.alias = Some(resolved.alias_name.to_string());
+    log.backend = Some(resolved.backend_name.to_string());
 
     // 4. 只做同协议转发：后端没声明支持这个协议就报错。
     if !resolved.backend.protocols.contains(&protocol) {
@@ -181,7 +188,9 @@ async fn try_forward(
     //     请求里有没有 `stream: true` 不作数，以后端实际返回的 content-type 为准。
     if is_event_stream(&response_headers) {
         // `response` 的所有权移进流里，之后由流负责读完或（调用方断开时）丢弃它。
-        let body = sse::rewrite_stream(response, &requested);
+        // 日志交给流：流结束（或调用方断开）时才写，记下总耗时和结局。
+        let body = sse::rewrite_stream(response, &requested, log.clone(), status.as_u16());
+        log.handed_to_stream = true;
         return Ok((status, response_headers, body).into_response());
     }
 
@@ -218,8 +227,15 @@ pub async fn forward(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    match try_forward(&state, protocol, &uri, &headers, &body).await {
+    let mut log = RequestLog::new(uri.path());
+    let response = match try_forward(&state, protocol, &uri, &headers, &body, &mut log).await {
         Ok(response) => response,
         Err(err) => err.into_response_for(protocol),
+    };
+    // 流式响应的日志由流自己在结束时写；其余情况（含错误）在这里写。
+    // 注意：调用方若在非流式请求进行中断开，整个 future 被丢弃，走不到这里，那次请求不会有日志行。
+    if !log.handed_to_stream {
+        log.write(response.status().as_u16(), None);
     }
+    response
 }

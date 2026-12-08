@@ -19,6 +19,7 @@ use axum::body::{Body, Bytes};
 use futures_util::stream;
 use serde_json::Value;
 
+use crate::log::RequestLog;
 use crate::rewrite::replace_model;
 
 /// 按行改写 SSE 文本的状态机。
@@ -102,11 +103,24 @@ impl SseRewriter {
     }
 }
 
-/// 读后端流时用的状态：后端响应、改写器、是否已经结束。
+/// 读后端流时用的状态：后端响应、改写器、是否已经结束，以及结束时要写的日志。
 struct StreamState {
     upstream: reqwest::Response,
     rewriter: SseRewriter,
     finished: bool,
+    log: RequestLog,
+    status: u16,
+    /// 流的结局。初始值是「调用方断开」：如果流没走到正常结束或后端出错就被丢弃了，
+    /// 那只可能是调用方断开、axum 丢弃了响应体。
+    outcome: &'static str,
+}
+
+/// `Drop` 是 Rust 的析构钩子：值被丢弃时自动调用。
+/// 不管流是正常结束、后端出错还是调用方断开，状态最终都会被丢弃一次，所以日志恰好写一行。
+impl Drop for StreamState {
+    fn drop(&mut self) {
+        self.log.write(self.status, Some(self.outcome));
+    }
 }
 
 /// 把后端的 SSE 响应包装成「边读边改写边发」的响应体。
@@ -117,11 +131,19 @@ struct StreamState {
 ///
 /// 取消：调用方断开时，axum 丢弃响应体 → 丢弃这个 Stream → 丢弃里面的 `upstream`
 /// （reqwest 响应）→ 到后端的连接关闭，后端就知道该停了。全靠所有权自动发生。
-pub fn rewrite_stream(upstream: reqwest::Response, alias: &str) -> Body {
+pub fn rewrite_stream(
+    upstream: reqwest::Response,
+    alias: &str,
+    log: RequestLog,
+    status: u16,
+) -> Body {
     let state = StreamState {
         upstream,
         rewriter: SseRewriter::new(alias),
         finished: false,
+        log,
+        status,
+        outcome: "client_disconnected",
     };
     let stream = stream::unfold(state, |mut state| async move {
         if state.finished {
@@ -140,6 +162,7 @@ pub fn rewrite_stream(upstream: reqwest::Response, alias: &str) -> Body {
                 Ok(None) => {
                     // 后端正常结束：把最后的半行（若有）发出去，下次调用返回 None。
                     state.finished = true;
+                    state.outcome = "done";
                     let out = state.rewriter.finish();
                     if out.is_empty() {
                         return None;
@@ -150,6 +173,7 @@ pub fn rewrite_stream(upstream: reqwest::Response, alias: &str) -> Body {
                     // 后端中途出错：把错误交给 axum，它会中止这个响应（调用方看到连接中断）。
                     // 此时响应头早已发出，没法再改成 502。
                     state.finished = true;
+                    state.outcome = "backend_error";
                     return Some((Err(e), state));
                 }
             }
