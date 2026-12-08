@@ -8,3 +8,6 @@
 /config.toml
 
 .DS_Store
+
+# 项目给 Claude Code 的工作约定，只留本地，不进公开仓库
+CLAUDE.md
