@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 /// - local-openai-only → mock，只声明 openai 协议
 /// - local-422 / local-raw → mock 的特殊行为（见 common::mock_handler）
 /// - local-dead → 连不上的后端
-/// - local-rw → mock，带请求改写配置（思考默认关、剔除 enable_mtp、补采样参数）
+/// - local-rw → mock，带请求改写配置（思考默认关、剔除 enable_mtp、补采样参数、reasoning_effort 对照表）
 async fn setup() -> String {
     let mock = common::spawn_mock_backend().await;
     let dead = common::dead_backend_url().await;
@@ -57,6 +57,7 @@ async fn setup() -> String {
         thinking_default = false
         drop_fields = ["enable_mtp"]
         sampling = {{ temperature = 1.0, top_p = 0.95, top_k = 20 }}
+        reasoning_effort_map = {{ high = "high", none = "off" }}
         "#
     );
     common::spawn_bustlepipe(&config).await
@@ -400,6 +401,7 @@ async fn caller_thinking_choice_is_not_overridden() {
         "不应再注入默认值"
     );
 
+    // reasoning_effort 在对照表里：按表改写（这里是恒等映射），不注入默认值。
     let (_, body) = post_json(
         &format!("{base}/v1/chat/completions"),
         &json!({"model": "local-rw", "messages": [], "reasoning_effort": "high"}),
@@ -408,6 +410,24 @@ async fn caller_thinking_choice_is_not_overridden() {
     let received = &body["received"]["body"];
     assert_eq!(received["reasoning_effort"], "high");
     assert!(received.get("enable_thinking").is_none());
+
+    // 对照表里的非恒等映射。
+    let (_, body) = post_json(
+        &format!("{base}/v1/chat/completions"),
+        &json!({"model": "local-rw", "messages": [], "reasoning_effort": "none"}),
+    )
+    .await;
+    assert_eq!(body["received"]["body"]["reasoning_effort"], "off");
+
+    // 不在对照表里：不透传（模型模板会 500），退化成 enable_thinking 开/关（DECISIONS D-12）。
+    let (_, body) = post_json(
+        &format!("{base}/v1/chat/completions"),
+        &json!({"model": "local-rw", "messages": [], "reasoning_effort": "medium"}),
+    )
+    .await;
+    let received = &body["received"]["body"];
+    assert!(received.get("reasoning_effort").is_none());
+    assert_eq!(received["enable_thinking"], true);
 }
 
 #[tokio::test]

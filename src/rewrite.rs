@@ -18,10 +18,14 @@ const THINKING_FIELDS: &[&str] = &[
     "thinking",
 ];
 
+/// 后端视为「关闭思考」的 reasoning_effort 取值（与 mlx-vlm 源码一致，见 DECISIONS D-9）。
+const DISABLED_EFFORTS: &[&str] = &["none", "off", "disabled", "false", "0"];
+
 /// 改写请求体（已确认是 JSON 对象）。
 ///
 /// 参数是 `&mut Map`：直接原地修改调用方传进来的那个对象，不复制整个请求体。
-/// 顺序：先剔除，再补缺省，最后注入思考默认值；model 由调用方（proxy）单独处理。
+/// 顺序：先剔除，再补缺省，再改写 reasoning_effort，最后注入思考默认值；
+/// model 由调用方（proxy）单独处理。
 pub fn rewrite_request(request: &mut Map<String, Value>, alias: &Alias) {
     for field in &alias.drop_fields {
         request.remove(field);
@@ -33,12 +37,45 @@ pub fn rewrite_request(request: &mut Map<String, Value>, alias: &Alias) {
         request.entry(key.clone()).or_insert_with(|| value.clone());
     }
 
+    rewrite_reasoning_effort(request, alias);
+
     if let Some(default) = alias.thinking_default
         && !caller_expressed_thinking(request)
     {
         // 两个当前后端的 OpenAI 与 Anthropic 端点都认 `enable_thinking`，且它优先级最高（D-9 实测）。
         request.insert("enable_thinking".to_string(), Value::Bool(default));
     }
+}
+
+/// 按别名的对照表改写 `reasoning_effort`（DECISIONS D-12，A+B）。
+///
+/// - 表里有（按小写、去首尾空格匹配）：换成表里的值；
+/// - 表里没有：删掉这个字段（原样透传会让模型模板 500），按开/关退化成 `enable_thinking`；
+///   调用方自己写了 `enable_thinking` 的，以它为准，不再设置；
+/// - 不是字符串（如 null）或空串：不认识，删掉，不推断开关，后面照常注入默认值。
+fn rewrite_reasoning_effort(request: &mut Map<String, Value>, alias: &Alias) {
+    // `remove` 把值从 map 里拿出来（所有权转给 effort）；表里有的话再插回去。
+    let Some(effort) = request.remove("reasoning_effort") else {
+        return; // 调用方没写，什么都不做
+    };
+    let Some(effort) = effort.as_str() else {
+        return;
+    };
+    let normalized = effort.trim().to_lowercase();
+    if normalized.is_empty() {
+        return;
+    }
+    if let Some(mapped) = alias.reasoning_effort_map.get(&normalized) {
+        request.insert(
+            "reasoning_effort".to_string(),
+            Value::String(mapped.clone()),
+        );
+        return;
+    }
+    let enabled = !DISABLED_EFFORTS.contains(&normalized.as_str());
+    request
+        .entry("enable_thinking".to_string())
+        .or_insert(Value::Bool(enabled));
 }
 
 /// 调用方有没有在请求里表达思考偏好。
@@ -106,7 +143,89 @@ mod tests {
             drop_fields: drop.iter().map(|s| s.to_string()).collect(),
             // `serde_json::from_value` 把 json!({..}) 转成 BTreeMap<String, Value>。
             sampling: serde_json::from_value(sampling).unwrap(),
+            reasoning_effort_map: Default::default(),
         }
+    }
+
+    /// 带 reasoning_effort 对照表的别名（模拟「只认 xhigh/high/low/off」的模型）。
+    fn alias_with_map(thinking_default: Option<bool>) -> Alias {
+        let mut a = alias(thinking_default, &[], json!({}));
+        a.reasoning_effort_map = serde_json::from_value(json!({
+            "xhigh": "xhigh", "high": "high", "low": "low", "off": "off",
+            "none": "off", "medium": "high",
+        }))
+        .unwrap();
+        a
+    }
+
+    #[test]
+    fn effort_in_map_is_translated() {
+        let a = alias_with_map(Some(false));
+        assert_eq!(
+            run(json!({"reasoning_effort": "medium"}), &a),
+            json!({"reasoning_effort": "high"})
+        );
+        // 大小写、首尾空格不影响匹配
+        assert_eq!(
+            run(json!({"reasoning_effort": " None "}), &a),
+            json!({"reasoning_effort": "off"})
+        );
+        // 恒等映射：原值保留
+        assert_eq!(
+            run(json!({"reasoning_effort": "xhigh"}), &a),
+            json!({"reasoning_effort": "xhigh"})
+        );
+    }
+
+    #[test]
+    fn effort_not_in_map_falls_back_to_enable_thinking() {
+        let a = alias_with_map(Some(false));
+        assert_eq!(
+            run(json!({"reasoning_effort": "minimal"}), &a),
+            json!({"enable_thinking": true})
+        );
+        assert_eq!(
+            run(json!({"reasoning_effort": "disabled"}), &a),
+            json!({"enable_thinking": false})
+        );
+    }
+
+    #[test]
+    fn alias_without_map_always_falls_back() {
+        let a = alias(Some(true), &[], json!({}));
+        assert_eq!(
+            run(json!({"reasoning_effort": "high"}), &a),
+            json!({"enable_thinking": true})
+        );
+        assert_eq!(
+            run(json!({"reasoning_effort": "none"}), &a),
+            json!({"enable_thinking": false})
+        );
+    }
+
+    #[test]
+    fn caller_enable_thinking_wins_over_effort_fallback() {
+        let a = alias(None, &[], json!({}));
+        assert_eq!(
+            run(
+                json!({"reasoning_effort": "weird", "enable_thinking": false}),
+                &a
+            ),
+            json!({"enable_thinking": false})
+        );
+    }
+
+    #[test]
+    fn empty_or_non_string_effort_is_dropped_then_default_applies() {
+        let a = alias_with_map(Some(true));
+        assert_eq!(
+            run(json!({"reasoning_effort": ""}), &a),
+            json!({"enable_thinking": true})
+        );
+        assert_eq!(
+            run(json!({"reasoning_effort": null}), &a),
+            json!({"enable_thinking": true})
+        );
     }
 
     /// 对一个 JSON 请求跑 rewrite_request，返回结果。
@@ -150,8 +269,8 @@ mod tests {
     #[test]
     fn caller_thinking_preference_is_respected_in_every_form() {
         let a = alias(Some(false), &[], json!({}));
+        // reasoning_effort 按 D-12 改写，另有专门测试；这里测其余形式原样不动。
         for request in [
-            json!({"reasoning_effort": "high"}),
             json!({"reasoning": {"effort": "high"}}),
             json!({"thinking": {"type": "enabled", "budget_tokens": 1024}}),
             json!({"enable_thinking": true}),

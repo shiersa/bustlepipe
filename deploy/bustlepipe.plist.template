@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  bustlepipe 的 launchd 用户代理模板。不要手动复制：由 scripts/install-launchd.sh 渲染安装，
+  __LABEL__ / __BIN__ / __LOG_DIR__ / __HOME__ 会被替换成本机的值。
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>__LABEL__</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__BIN__</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__HOME__</string>
+
+    <!-- 登录时启动；异常退出（含配置错误）时由 launchd 拉起，正常退出则不拉起。 -->
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <!-- 两次拉起之间至少隔 10 秒，配置写错时不会疯狂重启。 -->
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <!-- bustlepipe 的启动信息和访问日志都写 stderr。 -->
+    <key>StandardErrorPath</key>
+    <string>__LOG_DIR__/bustlepipe.log</string>
+    <key>StandardOutPath</key>
+    <string>__LOG_DIR__/bustlepipe.log</string>
+</dict>
+</plist>

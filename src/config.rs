@@ -100,6 +100,11 @@ pub struct Alias {
     /// 值用 `serde_json::Value` 存：TOML 的数字、字符串、布尔都能直接放进请求 JSON。
     #[serde(default)]
     pub sampling: BTreeMap<String, serde_json::Value>,
+    /// `reasoning_effort` 取值对照表（DECISIONS D-12）：调用方的值（小写）→ 这个模型认的值。
+    /// 表里没有的值不透传（模型模板会 500），退化成 `enable_thinking` 开/关。
+    /// 所以想原样保留的档位也要写进表，例如 `high = "high"`。
+    #[serde(default)]
+    pub reasoning_effort_map: BTreeMap<String, String>,
 }
 
 /// 一次别名查询的结果。
@@ -210,6 +215,19 @@ impl Config {
                 return Err(ConfigError::Invalid(format!(
                     "别名 `{name}`：drop_fields / sampling 里不能出现 `model`"
                 )));
+            }
+            // 查表前会把调用方的值转成小写并去掉首尾空格，所以表的键也必须是这种形式，否则永远匹配不上。
+            for (key, value) in &alias.reasoning_effort_map {
+                if key.is_empty() || *key != key.trim().to_lowercase() {
+                    return Err(ConfigError::Invalid(format!(
+                        "别名 `{name}`：reasoning_effort_map 的键 `{key}` 必须是非空、小写、无首尾空格"
+                    )));
+                }
+                if value.trim().is_empty() {
+                    return Err(ConfigError::Invalid(format!(
+                        "别名 `{name}`：reasoning_effort_map 里 `{key}` 的值不能为空"
+                    )));
+                }
             }
             // 同一个字段既剔除又补缺省，结果取决于执行顺序，说明配置写错了。
             if let Some(f) = alias
@@ -412,6 +430,17 @@ mod tests {
             "context_length = 1000\ndrop_fields = [\"top_k\"]\nsampling = { top_k = 20 }",
         );
         assert_invalid(&text, "top_k");
+    }
+
+    #[test]
+    fn rejects_bad_reasoning_effort_map_keys() {
+        for bad in ["\"High\" = \"high\"", "\" low\" = \"low\"", "medium = \"\""] {
+            let text = SAMPLE.replace(
+                "context_length = 1000",
+                &format!("context_length = 1000\nreasoning_effort_map = {{ {bad} }}"),
+            );
+            assert_invalid(&text, "reasoning_effort_map");
+        }
     }
 
     #[test]

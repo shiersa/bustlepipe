@@ -30,6 +30,10 @@ protocols = ["openai", "anthropic"]
 #   不写就不注入，交给后端默认。
 # - drop_fields：从请求顶层剔除的字段（后端静默接受但不生效的字段等），调用方给了也剔除。
 # - [aliases.<名字>.sampling]：采样参数默认值，请求里没有这个键才补上，键名即请求字段名。
+# - [aliases.<名字>.reasoning_effort_map]：OpenAI reasoning_effort 的取值对照表
+#   （调用方的值，小写 → 这个模型的聊天模板认的值）。各模型模板认的取值不同，传了不认的值后端会报错。
+#   表里没有的值不透传，退化成 enable_thinking 开/关（none/off/disabled/false/0 为关，其余为开）。
+#   想原样保留的档位也要写进表（恒等映射）。换模型时对照新模型的聊天模板更新这张表。
 
 [aliases.local-main]
 backend = "backend-a"
@@ -41,6 +45,15 @@ drop_fields = ["example_unsupported_field"]
 [aliases.local-main.sampling]
 temperature = 0.7
 top_p = 0.9
+
+# 示例：假设这个模型的模板只认 high / low / off
+[aliases.local-main.reasoning_effort_map]
+high = "high"
+medium = "high"
+low = "low"
+minimal = "low"
+off = "off"
+none = "off"
 
 [aliases.local-think]
 backend = "backend-b"

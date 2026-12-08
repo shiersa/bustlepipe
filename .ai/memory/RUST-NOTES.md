@@ -115,3 +115,21 @@
 - 在哪用到：`src/proxy.rs` 改写请求处
 - 一句话讲清：对 `&mut` 引用做模式匹配，拿到的 `map` 是 `&mut Map`——借用枚举内部的数据并原地修改，
   不把它从 `request` 里拿出来。改完 `request` 本身就是新内容。
+
+## 2026-12-08 · `impl Drop`：值被丢弃时自动执行的代码
+- 在哪用到：`src/sse.rs` 的 `impl Drop for StreamState`
+- 一句话讲清：流式响应有三种结局（正常结束、后端出错、调用方断开），但不管哪种，流的状态最终都会被丢弃恰好一次。
+  把「写日志」放进 `drop()`，三种结局都只写一行，不会漏也不会重复。
+  结局靠字段 `outcome` 区分：初始设为 `client_disconnected`，走到正常结束或出错分支时改掉。
+- 容易踩的点：`drop()` 里不能 `.await`（它是同步函数），所以这里只做 `eprintln!` 这种立即完成的事。
+
+## 2026-12-08 · `Option::as_deref` 与 `env!`
+- 在哪用到：`src/log.rs`、`src/main.rs`
+- 一句话讲清：`self.alias.as_deref()` 把 `&Option<String>` 变成 `Option<&str>`，不用 clone 就能 `unwrap_or("-")`。
+  `env!("CARGO_PKG_VERSION")` 是编译期宏，把 Cargo.toml 里的版本号直接嵌进二进制，启动日志里打印出来便于确认跑的是哪个版本。
+
+## 2026-12-08 · `Map::remove` 拿走所有权再按需放回
+- 在哪用到：`src/rewrite.rs` 的 `rewrite_reasoning_effort`
+- 一句话讲清：`request.remove("reasoning_effort")` 把值从 map 里移出来，返回 `Option<Value>`。
+  之后不管走哪条分支，「字段已经不在了」是默认状态；只有查表命中时才 `insert` 回去。
+  这样「表外的值不透传」不需要额外的删除代码，也不会忘删。

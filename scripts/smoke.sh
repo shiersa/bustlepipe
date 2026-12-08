@@ -89,6 +89,14 @@ for a in $ALIASES; do
   stop=$(jq -r '.stop_reason' <<<"$r")
   if [ "$stop" = "tool_use" ]; then pass "Anthropic tool_use"; else info "Anthropic tool_use：模型没调用工具（stop_reason=${stop}），需人工判断"; fi
 
+  # reasoning_effort 的常见取值都不应让后端报错（DECISIONS D-12：bustlepipe 按对照表改写或退化成开/关）。
+  bad=""
+  for e in none minimal low medium high xhigh off; do
+    r=$(tokens_or_error "{\"model\":\"$a\",\"messages\":$ASK,\"max_tokens\":400,\"reasoning_effort\":\"$e\"}")
+    case "$r" in HTTP*) bad="$bad $e(${r%%:*})" ;; esac
+  done
+  check "reasoning_effort 常见取值都不报错" "${bad:-无}" "无"
+
   # 思考开关：效果只能人看（见 BRIEF「无法自动验证的部分」）。
   # 用 enable_thinking 而不是 reasoning_effort：后者的可选值因模型而异（见 DECISIONS D-12）。
   on=$(tokens_or_error "{\"model\":\"$a\",\"messages\":$ASK,\"max_tokens\":400,\"enable_thinking\":true}")
