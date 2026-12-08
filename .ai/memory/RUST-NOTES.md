@@ -45,3 +45,25 @@
 - 一句话讲清：逻辑放库里，`main.rs` 只负责读配置、绑端口。`tests/` 下每个文件是独立测试程序，
   能 `use bustlepipe::...` 在随机端口（绑 `127.0.0.1:0`）起真实服务来测；公共辅助放 `tests/common/mod.rs`，
   它不会被当成测试程序。`#[tokio::test]` 是测试版的 `#[tokio::main]`。
+
+## 2026-12-08 · `Result` 链：`map_err` / `ok_or_else` + `?`
+- 在哪用到：`src/proxy.rs` 的 `try_forward`
+- 一句话讲清：`serde_json::from_slice(body).map_err(|e| ProxyError::new(..))?` 把第三方错误换成我们自己的错误再用 `?` 返回；
+  `Option` 用 `.ok_or_else(|| err)?` 变成 `Result`。整个流程写成一串「出错就提前返回」，最后在 `forward` 里统一按协议格式化。
+- 容易踩的点：`ok_or_else` 接闭包，只在 `None` 时才构造错误；`ok_or(err)` 则无论如何都先构造一次。
+
+## 2026-12-08 · 取 `self` 的方法会「消耗」值
+- 在哪用到：`ProxyError::into_response_for(self, ..)`、`reqwest::Response::bytes(self)`
+- 一句话讲清：参数是 `self`（不是 `&self`）的方法会拿走所有权，调用后原变量不能再用。
+  所以 `try_forward` 里先取 `response.status()` 和 `response.headers()`，最后才调用 `response.bytes()`。
+
+## 2026-12-08 · async 的取消 = 丢弃 future
+- 在哪用到：`src/proxy.rs` 的 `send().await`
+- 一句话讲清：Rust 的 future 不被 poll 就不前进；调用方断开时 axum 丢弃处理函数的 future，
+  里面正在等的 reqwest 请求也一起被丢弃，到后端的连接随之关闭。不需要写额外的取消代码。
+- 容易踩的点：用 `tokio::spawn` 放到后台的任务不会随之取消（它有独立的所有权），第 3 步做流式时要注意这点。
+
+## 2026-12-08 · `#[derive(Clone)]` 的共享状态 struct
+- 在哪用到：`src/server.rs` 的 `AppState { config: Arc<Config>, client: reqwest::Client }`
+- 一句话讲清：axum 每个请求都克隆一份状态，所以状态要 `Clone` 且克隆要便宜。
+  字段都是「内部带引用计数」的类型（`Arc`、`reqwest::Client`），克隆只是计数 +1。

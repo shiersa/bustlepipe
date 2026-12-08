@@ -1,8 +1,6 @@
-use std::process::ExitCode;
-use std::sync::Arc;
-
 use bustlepipe::config::{self, Config};
 use bustlepipe::server;
+use std::process::ExitCode;
 
 /// `#[tokio::main]` 宏把 `async fn main` 改写成：先建一个 tokio 多线程运行时，
 /// 再在里面跑这个 async 函数。Rust 标准库本身不带异步运行时，所以需要它。
@@ -38,8 +36,8 @@ async fn main() -> ExitCode {
         config.alias_names()
     );
 
-    // 把 Config 放进 Arc 后交给路由表；从这里起配置只读共享。
-    let app = server::app(Arc::new(config));
+    // AppState::new 把 Config 放进 Arc、建好 HTTP 客户端；从这里起配置只读共享。
+    let app = server::app(server::AppState::new(config));
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("bustlepipe: 服务异常退出：{e}");
         return ExitCode::FAILURE;

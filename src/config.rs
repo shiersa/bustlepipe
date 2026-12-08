@@ -70,6 +70,16 @@ pub enum Protocol {
     Anthropic,
 }
 
+impl Protocol {
+    /// 配置里和错误信息里用的名字。
+    pub fn name(self) -> &'static str {
+        match self {
+            Protocol::Openai => "openai",
+            Protocol::Anthropic => "anthropic",
+        }
+    }
+}
+
 /// 一个别名：指向哪个后端、后端上的真实 model id。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

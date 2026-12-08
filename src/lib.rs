@@ -4,4 +4,6 @@
 //! 能直接 `use bustlepipe::...` 起一个真实的服务来测。
 
 pub mod config;
+pub mod errors;
+pub mod proxy;
 pub mod server;

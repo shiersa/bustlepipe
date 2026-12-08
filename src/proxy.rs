@@ -1,0 +1,214 @@
+//! 转发：别名 → 后端，改写请求里的 model，转发，再把响应里的 model 改回别名。
+//!
+//! 第 2 步只做非流式：整个响应读完再改写、再返回。SSE 逐块转发在第 3 步替换这里。
+
+use axum::body::Bytes;
+use axum::http::{HeaderMap, Method, Uri, header};
+use axum::response::{IntoResponse, Response};
+use serde_json::Value;
+
+use crate::config::Protocol;
+use crate::errors::{ErrorKind, ProxyError};
+use crate::server::AppState;
+
+/// 不转发给后端的请求头。
+///
+/// - host / content-length：由 reqwest 按新的目标地址、新的请求体重新生成；
+/// - accept-encoding：不让后端压缩，否则我们改写不了响应里的 model；
+/// - 其余是「逐跳」头，只对单段 TCP 连接有意义，代理不能原样往下传。
+const SKIP_REQUEST_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "accept-encoding",
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// 不转发给调用方的响应头。content-length 会因为改写 model 而变，由 axum 重新计算。
+const SKIP_RESPONSE_HEADERS: &[&str] = &[
+    "content-length",
+    "connection",
+    "keep-alive",
+    "transfer-encoding",
+    "trailer",
+    "upgrade",
+];
+
+fn copy_headers(from: &HeaderMap, skip: &[&str]) -> HeaderMap {
+    let mut to = HeaderMap::new();
+    // HeaderMap 允许同名头出现多次，`iter()` 会逐个给出，`append` 保留多值。
+    for (name, value) in from.iter() {
+        if !skip.contains(&name.as_str()) {
+            to.append(name.clone(), value.clone());
+        }
+    }
+    to
+}
+
+/// 一次转发的完整流程。成功或后端返回错误都是 `Ok(Response)`；
+/// 只有 bustlepipe 自己判定的错误（未知别名、连不上……）走 `Err`。
+///
+/// 返回 `Result` 让函数体里可以用 `?` 提前返回错误，最后由 `forward` 统一按协议格式化。
+async fn try_forward(
+    state: &AppState,
+    protocol: Protocol,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Response, ProxyError> {
+    // 1. 解析请求体。`map_err` 把 serde_json 的错误换成我们自己的错误类型，`?` 再把它返回。
+    let mut request: Value = serde_json::from_slice(body).map_err(|e| {
+        ProxyError::new(
+            ErrorKind::InvalidRequest,
+            format!("request body is not valid JSON: {e}"),
+        )
+    })?;
+
+    // 2. 取 model 字段。`.and_then(Value::as_str)` 只在它是字符串时得到 Some。
+    //    `.to_string()` 复制一份：后面要修改 request，不能一边借着它的字段一边改它。
+    let requested = request
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            let mut err = ProxyError::new(
+                ErrorKind::InvalidRequest,
+                format!(
+                    "missing string field `model`; available aliases: {}",
+                    state.config.alias_names().join(", ")
+                ),
+            );
+            err.extra = Some(("available_aliases", state.config.alias_names().into()));
+            err
+        })?;
+
+    // 3. 查别名。查不到就 404，绝不回落。
+    let Some(resolved) = state.config.resolve(&requested) else {
+        let mut err = ProxyError::new(
+            ErrorKind::UnknownAlias,
+            format!(
+                "unknown model alias `{requested}`; available aliases: {}",
+                state.config.alias_names().join(", ")
+            ),
+        );
+        err.extra = Some(("available_aliases", state.config.alias_names().into()));
+        return Err(err);
+    };
+
+    // 4. 只做同协议转发：后端没声明支持这个协议就报错。
+    if !resolved.backend.protocols.contains(&protocol) {
+        return Err(ProxyError::new(
+            ErrorKind::InvalidRequest,
+            format!(
+                "alias `{requested}` -> backend `{}` does not support the {} protocol",
+                resolved.backend_name,
+                protocol.name()
+            ),
+        ));
+    }
+
+    // 5. 改写请求：model 换成后端真实 id。（思考开关、采样参数等改写在第 4 步加。）
+    //    能走到这里说明 request 是带字符串 model 的对象，索引赋值不会出错。
+    request["model"] = Value::String(resolved.alias.model.clone());
+    // 序列化回字节。Value 序列化不会失败（键都是字符串），所以这里 expect 是安全的。
+    let new_body = serde_json::to_vec(&request).expect("serializing a JSON Value cannot fail");
+
+    // 6. 拼目标 URL：后端地址 + 原路径 + 原查询串（Claude Code 会带 `?beta=true`）。
+    let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
+    let url = format!(
+        "{}{}",
+        resolved.backend.base_url.trim_end_matches('/'),
+        path_and_query
+    );
+
+    let mut forward_headers = copy_headers(headers, SKIP_REQUEST_HEADERS);
+    forward_headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
+
+    // 7. 发请求。`.await` 在等后端时让出线程，别的请求照常处理。
+    //    若调用方在此期间断开，axum 会丢弃整个处理函数的 future，
+    //    这个 send() 也随之被丢弃，到后端的连接就此取消——Rust 的 async 取消是「丢弃即取消」。
+    let response = state
+        .client
+        .request(Method::POST, &url)
+        .headers(forward_headers)
+        .body(new_body)
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_connect() {
+                ProxyError::new(
+                    ErrorKind::BackendUnavailable,
+                    format!(
+                        "backend `{}` for alias `{requested}` is unreachable ({}): {e}",
+                        resolved.backend_name, resolved.backend.base_url
+                    ),
+                )
+            } else {
+                ProxyError::new(
+                    ErrorKind::BadGateway,
+                    format!(
+                        "request to backend `{}` for alias `{requested}` failed: {e}",
+                        resolved.backend_name
+                    ),
+                )
+            }
+        })?;
+
+    let status = response.status();
+    let response_headers = copy_headers(response.headers(), SKIP_RESPONSE_HEADERS);
+    // `bytes()` 读完整个响应体。它会消耗 `response`（取 self），所以状态码和头要先拿出来。
+    let response_body = response.bytes().await.map_err(|e| {
+        ProxyError::new(
+            ErrorKind::BadGateway,
+            format!(
+                "reading response from backend `{}` failed: {e}",
+                resolved.backend_name
+            ),
+        )
+    })?;
+
+    // 8. 响应只改 model 字段：换回调用方用的名字（请求 `local` 就回 `local`）。
+    let response_body = rewrite_response_model(response_body, &requested);
+    Ok((status, response_headers, response_body).into_response())
+}
+
+/// 如果响应是带顶层字符串 `model` 的 JSON 对象，把它换成别名；否则原样返回。
+///
+/// 只动顶层 `model`，其余字段原样保留（`preserve_order` 保证键的顺序也不变）。
+/// 不是 JSON（或解析失败）就原样透传——我们不假装懂后端返回的所有东西。
+fn rewrite_response_model(body: Bytes, alias: &str) -> Bytes {
+    let Ok(mut value) = serde_json::from_slice::<Value>(&body) else {
+        return body;
+    };
+    match value.get_mut("model") {
+        // `get_mut` 拿到可变引用，`*slot = ...` 原地替换。
+        Some(slot) if slot.is_string() => {
+            *slot = Value::String(alias.to_string());
+            Bytes::from(serde_json::to_vec(&value).expect("serializing a JSON Value cannot fail"))
+        }
+        _ => body,
+    }
+}
+
+/// 处理函数的公共入口：跑转发流程，出错时按调用方协议格式化。
+pub async fn forward(
+    state: AppState,
+    protocol: Protocol,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    match try_forward(&state, protocol, &uri, &headers, &body).await {
+        Ok(response) => response,
+        Err(err) => err.into_response_for(protocol),
+    }
+}
