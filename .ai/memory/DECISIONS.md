@@ -28,13 +28,19 @@
 ## D-7 · 是否发布到 crates.io [未决]
 - 背景：名字 2026-12-08 查过未被占用；第一版不发布。
 
-## D-8 · 各后端 `/v1/messages` 的实际行为 [待实测]
+## D-8 · 各后端 `/v1/messages` 的实际行为 [已实测 2026-12-08]
 - 背景：后端源码里有 Anthropic 端点，只核实了存在，未测流式、tool_use、count_tokens 的实际表现。
 - 分析（2026-12-08，经 bustlepipe 非流式转发实测，两个当前后端都测了）：`/v1/messages` 非流式正常，
   响应是标准 Anthropic 格式，顶层 `model` 为字符串；`?beta=true` 查询串不影响；非流式 tool_use 正常
   （返回 `tool_use` 块，`stop_reason: "tool_use"`）；`count_tokens` 正常，返回 `{"input_tokens": N}`。
   全局开思考的后端在 Anthropic 响应里给出 `{"type":"thinking","thinking":...,"signature":""}` 块（signature 为空串）。
   **流式尚未测**（bustlepipe 第 3 步做完 SSE 后补），故仍为 [待实测]。
+- 分析（2026-12-08，流式补测，经 bustlepipe SSE 逐块转发）：两个后端的 `/v1/messages` 流式都正常，
+  事件序列为标准 Anthropic 格式（message_start / content_block_start / content_block_delta / message_delta / message_stop），
+  model 只出现在 `message_start.message.model`；流式 tool_use 正常（`tool_use` 块 + `input_json_delta`，
+  `stop_reason: "tool_use"`）；开思考的后端流式给出 `thinking` 块和 `thinking_delta`，signature 仍为空串。
+  后端 SSE 的 JSON 带 `", "` 空格风格，与非流式的紧凑风格不同，bustlepipe 只重写含 model 的行，其余行逐字节透传。
+  未测：真实 Claude Code 对空 signature 的反应（留待验收标准 2）。
 
 ## D-9 · 全局开了思考的后端能否按请求关闭思考 [待实测]
 - 背景：有后端在启动参数里全局开了思考。关不掉就如实透传，不假装能关。

@@ -67,3 +67,34 @@
 - 在哪用到：`src/server.rs` 的 `AppState { config: Arc<Config>, client: reqwest::Client }`
 - 一句话讲清：axum 每个请求都克隆一份状态，所以状态要 `Clone` 且克隆要便宜。
   字段都是「内部带引用计数」的类型（`Arc`、`reqwest::Client`），克隆只是计数 +1。
+
+## 2026-12-08 · Stream 与 `stream::unfold`
+- 在哪用到：`src/sse.rs` 的 `rewrite_stream`，`tests/stream.rs` 的 mock
+- 一句话讲清：`Stream` 是「异步的迭代器」：每次被要下一个元素时才去取。`stream::unfold(状态, |状态| async {..})`
+  把「循环读后端」写成 Stream：闭包返回 `Some((这一块, 新状态))` 就继续，返回 `None` 就结束。
+  `axum::body::Body::from_stream` 再把它变成响应体，axum 发完一块才要下一块。
+- 容易踩的点：闭包要拿走状态的所有权（`async move`）并在返回值里交回去，下一次调用再传进来。
+
+## 2026-12-08 · 靠所有权实现取消（Drop）
+- 在哪用到：`src/sse.rs`；反向验证见 `tests/stream.rs` 的 `client_disconnect_cancels_backend_stream`
+- 一句话讲清：`reqwest::Response` 被放进 Stream 的状态里。调用方断开时 axum 丢弃响应体 → Stream 被丢弃 →
+  里面的 Response 被丢弃 → 连接关闭。整个过程没有写一行取消代码。
+- 容易踩的点：若改成 `tokio::spawn` 一个后台任务去读后端，再用通道转给响应体，后台任务就不会随之结束，
+  取消就失效了。反向验证时专门试过这种写法，测试能抓到。
+
+## 2026-12-08 · `if let ... && ...`（let 链，edition 2024）
+- 在哪用到：`src/rewrite.rs` 的 `replace_model`
+- 一句话讲清：`if let Some(slot) = v.get_mut("model") && slot.is_string() { .. }` 把「取到值」和「再检查条件」写在一个 if 里，
+  不用嵌套两层。需要 edition 2024。
+
+## 2026-12-08 · 字节切片处理：`drain` / `split_inclusive` / `strip_prefix`
+- 在哪用到：`src/sse.rs` 的 `SseRewriter`
+- 一句话讲清：SSE 按字节处理而不是先转 `String`：后端给的字节块可能把一个 UTF-8 字符切成两半，
+  按字节找 `\n` 不会出错。`pending.drain(..=i)` 把前 i+1 个字节移出来（剩下的留在 pending），
+  `split_inclusive` 切行时保留行尾，`strip_prefix(b"data:")` 匹配前缀并返回剩余部分。
+
+## 2026-12-08 · 测试里用通道控制节奏：`mpsc` + `Mutex<Option<T>>::take`
+- 在哪用到：`tests/stream.rs`
+- 一句话讲清：测试握着 `mpsc::Sender`，mock 把 `Receiver` 当响应体，测试想让后端吐什么、什么时候吐，就 send 什么。
+  Receiver 只能有一个主人，放在 `Arc<Mutex<Option<..>>>` 里，处理函数用 `.take()` 把它拿走（留下 None）。
+  Receiver 被丢弃后 `send` 返回错误，测试据此判断后端连接已被取消。

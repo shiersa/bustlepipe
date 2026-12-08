@@ -6,4 +6,6 @@
 pub mod config;
 pub mod errors;
 pub mod proxy;
+pub mod rewrite;
 pub mod server;
+pub mod sse;

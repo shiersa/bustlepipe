@@ -1,6 +1,8 @@
 //! 转发：别名 → 后端，改写请求里的 model，转发，再把响应里的 model 改回别名。
 //!
-//! 第 2 步只做非流式：整个响应读完再改写、再返回。SSE 逐块转发在第 3 步替换这里。
+//! 两条响应路径：
+//! - 后端返回 `text/event-stream`：交给 `sse::rewrite_stream` 逐块改写转发，不缓冲；
+//! - 其他：读完整个响应体，改写 model 后返回。
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, Uri, header};
@@ -9,7 +11,9 @@ use serde_json::Value;
 
 use crate::config::Protocol;
 use crate::errors::{ErrorKind, ProxyError};
+use crate::rewrite::rewrite_json_body;
 use crate::server::AppState;
+use crate::sse;
 
 /// 不转发给后端的请求头。
 ///
@@ -165,7 +169,17 @@ async fn try_forward(
 
     let status = response.status();
     let response_headers = copy_headers(response.headers(), SKIP_RESPONSE_HEADERS);
-    // `bytes()` 读完整个响应体。它会消耗 `response`（取 self），所以状态码和头要先拿出来。
+
+    // 8a. 流式：响应头立刻发给调用方，响应体边读边改写边发。
+    //     请求里有没有 `stream: true` 不作数，以后端实际返回的 content-type 为准。
+    if is_event_stream(&response_headers) {
+        // `response` 的所有权移进流里，之后由流负责读完或（调用方断开时）丢弃它。
+        let body = sse::rewrite_stream(response, &requested);
+        return Ok((status, response_headers, body).into_response());
+    }
+
+    // 8b. 非流式：`bytes()` 读完整个响应体。它会消耗 `response`（取 self），
+    //     所以状态码和头要先拿出来。
     let response_body = response.bytes().await.map_err(|e| {
         ProxyError::new(
             ErrorKind::BadGateway,
@@ -176,27 +190,17 @@ async fn try_forward(
         )
     })?;
 
-    // 8. 响应只改 model 字段：换回调用方用的名字（请求 `local` 就回 `local`）。
-    let response_body = rewrite_response_model(response_body, &requested);
+    // 响应只改 model 字段：换回调用方用的名字（请求 `local` 就回 `local`）。
+    let response_body = rewrite_json_body(response_body, &requested);
     Ok((status, response_headers, response_body).into_response())
 }
 
-/// 如果响应是带顶层字符串 `model` 的 JSON 对象，把它换成别名；否则原样返回。
-///
-/// 只动顶层 `model`，其余字段原样保留（`preserve_order` 保证键的顺序也不变）。
-/// 不是 JSON（或解析失败）就原样透传——我们不假装懂后端返回的所有东西。
-fn rewrite_response_model(body: Bytes, alias: &str) -> Bytes {
-    let Ok(mut value) = serde_json::from_slice::<Value>(&body) else {
-        return body;
-    };
-    match value.get_mut("model") {
-        // `get_mut` 拿到可变引用，`*slot = ...` 原地替换。
-        Some(slot) if slot.is_string() => {
-            *slot = Value::String(alias.to_string());
-            Bytes::from(serde_json::to_vec(&value).expect("serializing a JSON Value cannot fail"))
-        }
-        _ => body,
-    }
+/// content-type 是不是 `text/event-stream`（后面可能跟 `; charset=utf-8`）。
+fn is_event_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim_start().starts_with("text/event-stream"))
 }
 
 /// 处理函数的公共入口：跑转发流程，出错时按调用方协议格式化。
