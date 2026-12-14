@@ -152,3 +152,46 @@
   函数每次处理第一段，再对下一层对象调用自己（递归），直到只剩最后一段时直接 `remove`。
 - 容易踩的点：往下走要拿下一层的**可变**引用：`if let Some(Value::Object(inner)) = map.get_mut(head)`，
   这里同时完成了「键存在」和「它是对象」两个判断；借用规则保证递归期间外层 map 不会被别处改动。
+
+## 2026-12-14 · RAII 守卫：把收尾写在 `Drop` 里
+- 在哪用到：`src/stats.rs` 的 `InFlight`，`src/log.rs` 的 `_in_flight` 字段
+- 一句话讲清：`InFlight::new` 时计数 +1，`Drop` 里 -1。请求不管怎么结束（正常返回、`?` 提前返回、
+  调用方断开导致 future 被丢弃、流式响应很久后才流完），这个值都会被丢弃恰好一次，所以计数不会漏减。
+- 容易踩的点：流式响应会把日志克隆一份交给流，所以守卫包在 `Arc` 里——两份都丢弃后才真正执行 `Drop`，不会减两次。
+  字段名用下划线开头（`_in_flight`）表示「只靠存在起作用、没人读它」，编译器就不报未使用。
+
+## 2026-12-14 · `AtomicUsize` 与 `Mutex`：两种共享可变状态
+- 在哪用到：`src/stats.rs` 的 `Stats`
+- 一句话讲清：`Arc<Stats>` 被所有请求共享，而 `Arc` 只给只读访问；要改里面的数据得用「内部可变性」。
+  单个整数的加减用 `AtomicUsize`（不用锁）；要「先看再改」的队列用 `Mutex`，`lock()` 返回的守卫离开作用域时自动解锁。
+- 容易踩的点：标准库的 `Mutex` 不能跨 `.await` 持有；这里锁只包住内存操作，所以不需要 tokio 的异步锁。
+  持锁线程 panic 会让锁「中毒」，`lock()` 返回 `Err`；统计数据坏了无妨，用 `unwrap_or_else(PoisonError::into_inner)` 继续用。
+
+## 2026-12-14 · 把「现在」当参数传：不靠 sleep 测时间逻辑
+- 在哪用到：`src/stats.rs` 的 `record_at` / `summary_at`
+- 一句话讲清：对外的 `record()` / `summary()` 只是用 `Instant::now()` 调 `_at` 版本；测试直接传 `t0 + 61 分钟`
+  来检查记录过期，不用真的等。`Instant` 是单调时钟，可以和 `Duration` 相加，系统时间被调整也不影响。
+
+## 2026-12-14 · 带数据的枚举成员与 `match &mut`
+- 在哪用到：`src/cli.rs` 的 `Command::Status { watch, json }`
+- 一句话讲清：枚举成员可以自带字段，只有 `status` 需要的开关就放在它里面，别的子命令没有这些字段。
+  `match &mut command { Command::Status { watch, .. } => *watch = true, .. }`：借可变引用来匹配，
+  `watch` 是指向枚举内部 bool 的 `&mut bool`，解引用后就地修改。
+
+## 2026-12-14 · `join_all`：同时等一批 future
+- 在哪用到：`src/status.rs` 的 `build_report`
+- 一句话讲清：`iter().map(|..| probe_backend(..))` 只是造出一批还没开始跑的 future（Rust 的 future 是惰性的，不 await 不动）；
+  `join_all(..).await` 把它们一起推进，全部完成后按原顺序给结果。总耗时是最慢的那个，不是全部相加。
+- 容易踩的点：async 块里用 `?` 时编译器不知道错误类型，要在末尾写 `Ok::<_, reqwest::Error>(..)` 标出来。
+
+## 2026-12-14 · `&dyn Error` 与 `source()` 错误链
+- 在哪用到：`src/status.rs` 的 `root_cause`
+- 一句话讲清：错误可以一层包一层，`source()` 返回被包住的下一层。参数写 `&dyn std::error::Error`
+  表示「任何实现了 Error 的类型」，循环里每一层的具体类型都不同，所以只能用 trait 对象。
+
+## 2026-12-14 · `str::parse::<u16>()`：让类型替你做范围检查
+- 在哪用到：`src/cli.rs` 的 `parse_port`
+- 一句话讲清：`text.parse::<u16>()` 把字符串解析成 0–65535 的整数，空串、非数字、超范围都返回 `Err`。
+  `::<u16>` 这种写法叫 turbofish，用来告诉 `parse` 要解析成哪种类型。端口字段的类型就是 `Option<u16>`，
+  超范围的端口在类型层面就不存在，后面的代码不用再检查。
+- 容易踩的点：`match` 分支可以带守卫 `Ok(port) if port != 0 => ..`，把「解析成功但值不合适」和「解析失败」并到同一个兜底分支。

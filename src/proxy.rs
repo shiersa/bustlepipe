@@ -227,7 +227,7 @@ pub async fn forward(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let mut log = RequestLog::new(uri.path());
+    let mut log = RequestLog::new(uri.path(), state.stats.clone());
     let response = match try_forward(&state, protocol, &uri, &headers, &body, &mut log).await {
         Ok(response) => response,
         Err(err) => err.into_response_for(protocol),

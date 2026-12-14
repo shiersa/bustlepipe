@@ -14,6 +14,8 @@ use serde::Serialize;
 
 use crate::config::{Config, Protocol};
 use crate::proxy;
+use crate::stats::Stats;
+use crate::status;
 
 /// 连后端的超时：只限「建立 TCP 连接」这一段，秒级。
 /// 读取不设总超时——长生成可能跑好几分钟（BRIEF「超时与断开」）。
@@ -32,6 +34,8 @@ const MAX_REQUEST_BODY: usize = 256 * 1024 * 1024;
 pub struct AppState {
     pub config: Arc<Config>,
     pub client: reqwest::Client,
+    /// 运行时统计。`Arc<Stats>`：所有请求往同一份里记；内部自己带锁，所以这里不用再包 `Mutex`。
+    pub stats: Arc<Stats>,
 }
 
 impl AppState {
@@ -47,6 +51,7 @@ impl AppState {
         AppState {
             config: Arc::new(config),
             client,
+            stats: Arc::new(Stats::new()),
         }
     }
 }
@@ -58,6 +63,8 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/chat/completions", post(openai_chat))
         .route("/v1/messages", post(anthropic_messages))
         .route("/v1/messages/count_tokens", post(anthropic_messages))
+        // 只读状态接口，不在 /v1 下：它不是推理 API 的一部分，`bustlepipe status` 读的就是它。
+        .route("/status", get(status::handler))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY))
         // `with_state` 把状态交给 Router，处理函数用 `State<AppState>` 参数取出来。
         .with_state(state)

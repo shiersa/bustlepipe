@@ -1,10 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use bustlepipe::cli::{self, Command};
 use bustlepipe::config::{self, Config};
 use bustlepipe::log;
 use bustlepipe::server;
+use bustlepipe::status;
+
+/// `status --watch` 的刷新间隔。
+const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// `#[tokio::main]` 宏把 `async fn main` 改写成：先建一个 tokio 多线程运行时，
 /// 再在里面跑这个 async 函数。Rust 标准库本身不带异步运行时，所以需要它。
@@ -31,7 +36,7 @@ async fn main() -> ExitCode {
             println!("bustlepipe {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        Command::Serve | Command::Check => {}
+        Command::Serve | Command::Check | Command::Status { .. } => {}
     }
 
     // `--config` 优先，否则用默认路径。`or_else` 只在前者为 None 时才去算默认路径。
@@ -40,7 +45,8 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let config = match Config::load(&path) {
+    // `mut`：下面 `--port` 可能要改它的监听地址。
+    let mut config = match Config::load(&path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("bustlepipe: 配置 {}：{e}", path.display());
@@ -48,9 +54,19 @@ async fn main() -> ExitCode {
         }
     };
 
+    // `--port` 覆盖配置里的端口。放在所有子命令之前：启动、check、status 看到的是同一个地址。
+    if let Some(port) = cli.port {
+        config.listen = config::with_port(&config.listen, port);
+    }
+
     if cli.command == Command::Check {
         print_check_summary(&path, &config);
         return ExitCode::SUCCESS;
+    }
+
+    // `if let` 把枚举成员里带的两个开关解构出来。
+    if let Command::Status { watch, json } = cli.command {
+        return run_status(&config, watch, json).await;
     }
 
     // `.await` 交出控制权，直到端口绑定完成。
@@ -76,6 +92,46 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// `status` 子命令：向正在运行的 bustlepipe 要状态并打印。
+///
+/// 它只是个 HTTP 客户端：从配置里读出监听地址，去问那个进程的 `/status`。
+/// 请求统计、正在处理的请求数只存在于那个进程的内存里，本进程自己算不出来。
+async fn run_status(config: &Config, watch: bool, json: bool) -> ExitCode {
+    let base_url = status::local_base_url(&config.listen);
+    let client = reqwest::Client::builder()
+        // 连的是本机，不走环境变量里的代理（理由同 server::AppState::new）。
+        .no_proxy()
+        .build()
+        .expect("building the HTTP client should not fail");
+    loop {
+        let result = status::fetch(&client, &base_url).await;
+        if watch {
+            // ANSI 控制序列：`\x1b[2J` 清屏，`\x1b[H` 把光标移回左上角。
+            print!("\x1b[2J\x1b[H");
+        }
+        match result {
+            Ok(report) if json => {
+                let text = serde_json::to_string_pretty(&report)
+                    .expect("serializing the status report cannot fail");
+                println!("{text}");
+            }
+            Ok(report) => print!("{}", status::render(&report)),
+            Err(msg) => {
+                eprintln!("bustlepipe: {msg}");
+                // 单次查看时失败就以非零码退出；--watch 时留着继续刷，服务起来后自然恢复。
+                if !watch {
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if !watch {
+            return ExitCode::SUCCESS;
+        }
+        // `tokio::time::sleep` 是异步的等待：让出线程而不是阻塞它。Ctrl-C 结束进程。
+        tokio::time::sleep(WATCH_INTERVAL).await;
+    }
 }
 
 /// `check` 子命令：配置有效时打印一份摘要，方便确认改动生效了什么。

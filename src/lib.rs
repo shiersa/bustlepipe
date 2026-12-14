@@ -11,3 +11,5 @@ pub mod proxy;
 pub mod rewrite;
 pub mod server;
 pub mod sse;
+pub mod stats;
+pub mod status;

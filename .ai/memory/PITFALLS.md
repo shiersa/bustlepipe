@@ -56,3 +56,15 @@
 - 对策：实测 2026-12-08：截断后下一行从字节 0 开始写、无 NUL，说明 launchd 用 O_APPEND 打开；于是用 `scripts/rotate-log.sh` 复制 + 截断，
   由 launchd 定时任务每小时跑一次（见 DECISIONS D-14）。复制与截断之间的写入会丢，访问日志可接受。
 - 复发：首次
+
+## 2026-12-14 · backend | 后端的 `/v1/models` 列出的不一定是已加载的模型
+- 根因：有的推理服务把本机缓存目录里的模型也列进 `/v1/models`，所以列表里会出现从没加载过的模型。
+- 对策：状态接口把它原样放在 `models` 里，命令行标成「模型列表」而不是「已加载」；
+  判断后端是否可用只看探测有没有 HTTP 响应，不看列表内容。
+- 复发：首次
+
+## 2026-12-14 · status | reqwest 错误的 `to_string()` 只有最外层，看不出真正原因
+- 根因：`reqwest::Error` 是多层包装，`Display` 只输出「error sending request for url (...)」，
+  `Connection refused` 这类原因在 `source()` 链的最里层。
+- 对策：`status::root_cause` 沿 `source()` 走到最里层再取说明。给人看的错误信息要用最里层的原因。
+- 复发：首次

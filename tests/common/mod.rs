@@ -10,7 +10,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use bustlepipe::config::Config;
 use bustlepipe::server;
 use serde_json::{Value, json};
@@ -41,6 +41,8 @@ pub async fn spawn_mock_backend() -> String {
         .route("/v1/chat/completions", post(mock_handler))
         .route("/v1/messages", post(mock_handler))
         .route("/v1/messages/count_tokens", post(mock_handler))
+        // 状态接口探测后端时会 GET 这个路径。
+        .route("/v1/models", get(mock_models))
         // mock 自己也是 axum，默认只收 2 MB；放开，好让大请求体测试测的是 bustlepipe 而不是 mock。
         .layer(axum::extract::DefaultBodyLimit::disable());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -49,6 +51,10 @@ pub async fn spawn_mock_backend() -> String {
         axum::serve(listener, app).await.unwrap();
     });
     format!("http://{addr}")
+}
+
+async fn mock_models() -> axum::Json<Value> {
+    axum::Json(json!({"object": "list", "data": [{"id": "mock-model-1"}, {"id": "mock-model-2"}]}))
 }
 
 /// mock 的行为按请求里的 model（已被 bustlepipe 改写成后端真实 id）区分：

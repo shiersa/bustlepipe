@@ -70,8 +70,8 @@ target/release/bustlepipe
 试一下：
 
 ```bash
-curl -s http://127.0.0.1:50090/v1/models
-curl -s http://127.0.0.1:50090/v1/chat/completions \
+curl -s http://127.0.0.1:4517/v1/models
+curl -s http://127.0.0.1:4517/v1/chat/completions \
   -H 'content-type: application/json' \
   -d '{"model":"local","messages":[{"role":"user","content":"hi"}]}'
 ```
@@ -81,17 +81,57 @@ curl -s http://127.0.0.1:50090/v1/chat/completions \
 ```text
 bustlepipe [--config <路径>]          启动服务
 bustlepipe check [--config <路径>]    只校验配置，不启动服务
+bustlepipe status [--config <路径>] [--watch | --json]
+                                      查看正在运行的 bustlepipe 的状态
 bustlepipe --help | --version
 ```
 
-不传 `--config` 时读 `~/.config/bustlepipe/config.toml`。监听地址只在配置文件里写。
+不传 `--config` 时读 `~/.config/bustlepipe/config.toml`。
+
+监听地址写在配置文件的 `listen` 里（省略时默认 `0.0.0.0:4517`）。三种用法都可以加 `--port <端口>`
+临时换一个端口，只换端口、地址部分不变：
+
+```bash
+target/release/bustlepipe --port 8001           # 在 8001 上启动
+target/release/bustlepipe status --port 8001    # 查看 8001 上那个实例的状态
+```
+
+用 `--port` 启动的实例，`status` 也要带同样的 `--port` 才找得到它。
+
+### 查看状态
+
+`bustlepipe status` 向正在运行的 bustlepipe 要状态并打印在终端里（按配置里的 `listen` 找到它，可用 `--port` 另指端口）：
+
+```text
+bustlepipe 0.1.0 · 监听 0.0.0.0:4517 · 已运行 2天 03:04:05（2026-12-08 23:40:12 启动）· 处理中 1
+
+别名
+  local       = local-main
+  local-main  → backend-a  近 60 分钟 12 次
+  local-think → backend-b  近 60 分钟 0 次
+
+后端
+  backend-a  在线    http://127.0.0.1:8001  模型列表：example-org/example-model-a
+  backend-b  连不上  http://127.0.0.1:8002  Connection refused (os error 61)
+
+近 60 分钟：12 次请求 · 4xx 1 · 5xx 2 · 流中断 0
+最近一条：2026-12-14 13:20:01 · local-main · 200 · stream=done · 0.68s
+```
+
+- `--watch` 每 2 秒刷新一次（Ctrl-C 退出）；`--json` 输出原始 JSON，方便脚本处理。
+- 后端状态来自一次 `GET <base_url>/v1/models` 探测（限时 2 秒，不触发推理）：`在线`、`连不上`，
+  或 `无响应`（连上了但限时内没回应——串行的推理服务正在生成时常见，不一定是故障）。
+  「模型列表」是后端自己列出的，有的后端会把本机缓存的模型都列上，列出不等于已加载。
+- 请求统计只在内存里，覆盖最近 60 分钟，重启清零；`处理中` 包含还没流完的流式响应。
+- 数据来自只读接口 `GET /status`（JSON），也可以直接 `curl http://127.0.0.1:4517/status`。
+  它和其他端点一样不鉴权，会给出后端地址和后端模型名，见下面的安全提示。
 
 ## 配置
 
 完整示例和逐项说明见 [`config.example.toml`](config.example.toml)。结构如下：
 
 ```toml
-listen = "0.0.0.0:50090"          # 省略时默认这个
+listen = "0.0.0.0:4517"          # 省略时默认这个
 default_alias = "local-main"      # 别名 local 指向它
 
 [backends.backend-a]
@@ -142,12 +182,12 @@ none = "off"
 
 ## 接入调用方
 
-**OpenAI 兼容客户端**：`base_url` 设为 `http://<主机>:50090/v1`，`model` 填别名，API key 随便填。
+**OpenAI 兼容客户端**：`base_url` 设为 `http://<主机>:4517/v1`，`model` 填别名，API key 随便填。
 
 **Claude Code**：
 
 ```bash
-ANTHROPIC_BASE_URL="http://127.0.0.1:50090" \
+ANTHROPIC_BASE_URL="http://127.0.0.1:4517" \
 ANTHROPIC_AUTH_TOKEN="local" \
 ANTHROPIC_MODEL="local-main" \
 ANTHROPIC_DEFAULT_HAIKU_MODEL="local-main" \
@@ -187,7 +227,7 @@ tail -f ~/Library/Logs/bustlepipe/bustlepipe.log              # 看日志
 代价是复制和清空之间写入的极少几行会丢失。
 
 > **安全提示**：默认监听 `0.0.0.0` 且不鉴权，局域网内任何机器都能访问。只在可信网络里使用，
-> 或把 `listen` 改成 `127.0.0.1:50090`。
+> 或把 `listen` 改成 `127.0.0.1:4517`。
 
 ## 换模型
 
@@ -211,6 +251,8 @@ bash scripts/smoke.sh                                             # 连正在运
 | `src/main.rs`、`src/cli.rs` | 入口、命令行解析、`check` 子命令 |
 | `src/config.rs` | 配置解析、校验、别名查找 |
 | `src/server.rs` | 路由表、`/v1/models` |
+| `src/stats.rs` | 运行时统计：处理中的请求数、近一小时请求记录 |
+| `src/status.rs` | `GET /status` 接口与 `status` 子命令的排版 |
 | `src/proxy.rs` | 转发主流程 |
 | `src/rewrite.rs` | 请求改写、响应 `model` 改写 |
 | `src/sse.rs` | SSE 逐行改写与逐块转发 |

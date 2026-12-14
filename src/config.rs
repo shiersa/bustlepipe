@@ -3,7 +3,7 @@
 //! 配置形状（完整示例见仓库根目录 `config.example.toml`）：
 //!
 //! ```toml
-//! listen = "0.0.0.0:50090"
+//! listen = "0.0.0.0:4517"
 //! default_alias = "local-main"      # 别名 `local` 指向它
 //!
 //! [backends.some-backend]
@@ -46,7 +46,18 @@ pub struct Config {
 }
 
 fn default_listen() -> String {
-    "0.0.0.0:50090".to_string()
+    "0.0.0.0:4517".to_string()
+}
+
+/// 把监听地址的端口换掉，地址部分不动：`("0.0.0.0:4517", 8001)` → `"0.0.0.0:8001"`。
+/// 命令行的 `--port` 用它覆盖配置里的端口。
+pub fn with_port(listen: &str, port: u16) -> String {
+    // 从右边找冒号：IPv6 地址（`[::]:4517`）本身带冒号，端口总在最后一个冒号之后。
+    match listen.rsplit_once(':') {
+        Some((host, _old_port)) => format!("{host}:{port}"),
+        // 配置里只写了地址、没写端口（这样的配置启动时本来也绑不上）：直接接上端口。
+        None => format!("{listen}:{port}"),
+    }
 }
 
 /// 一个推理后端。
@@ -318,9 +329,17 @@ mod tests {
     "#;
 
     #[test]
+    fn with_port_replaces_only_the_port() {
+        assert_eq!(with_port("0.0.0.0:4517", 8001), "0.0.0.0:8001");
+        assert_eq!(with_port("127.0.0.1:4517", 8001), "127.0.0.1:8001");
+        assert_eq!(with_port("[::]:4517", 8001), "[::]:8001");
+        assert_eq!(with_port("localhost", 8001), "localhost:8001");
+    }
+
+    #[test]
     fn parses_sample_and_fills_default_listen() {
         let c = Config::from_toml_str(SAMPLE).unwrap();
-        assert_eq!(c.listen, "0.0.0.0:50090");
+        assert_eq!(c.listen, "0.0.0.0:4517");
         assert_eq!(
             c.backends["b"].protocols,
             vec![Protocol::Openai],

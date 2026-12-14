@@ -3,14 +3,14 @@
 #
 # 用法：
 #   bash scripts/smoke.sh
-#   BUSTLEPIPE_URL=http://127.0.0.1:50090 SMOKE_ALIASES="local-main local-think" bash scripts/smoke.sh
+#   BUSTLEPIPE_URL=http://127.0.0.1:4517 SMOKE_ALIASES="local-main local-think" bash scripts/smoke.sh
 #
 # 检查项失败（FAIL）时退出码非 0。INFO 行是需要人看的信息（例如思考开关的实际效果），不参与判定。
 # 会向真实模型发少量短请求（max_tokens 很小），每个别名十几秒到一分钟。
 
 set -u
 
-URL="${BUSTLEPIPE_URL:-http://127.0.0.1:50090}"
+URL="${BUSTLEPIPE_URL:-http://127.0.0.1:4517}"
 ALIASES="${SMOKE_ALIASES:-local-main local-think}"
 FAILS=0
 

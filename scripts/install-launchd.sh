@@ -57,9 +57,9 @@ reload() {
 reload "$ROTATE_LABEL" "$ROTATE_PLIST"
 reload "$LABEL" "$PLIST"
 
-# 从配置里读监听端口（读不到就用默认 50090），等它起来。
+# 从配置里读监听端口（读不到就用默认 4517），等它起来。plist 模板不带 --port，所以以配置为准。
 PORT=$(sed -nE 's/^[[:space:]]*listen[[:space:]]*=[[:space:]]*"[^"]*:([0-9]+)".*/\1/p' "$CONFIG" | head -n1)
-PORT="${PORT:-50090}"
+PORT="${PORT:-4517}"
 for _ in $(seq 1 50); do
   if curl -s --noproxy '*' -m 1 "http://127.0.0.1:$PORT/v1/models" >/dev/null; then
     echo "== 已在端口 $PORT 上运行"

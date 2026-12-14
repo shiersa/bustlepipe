@@ -1,8 +1,8 @@
 # bustlepipe 配置示例（占位值）。
 # 真实配置放在 ~/.config/bustlepipe/config.toml，改完后重启服务生效（不做热重载）。
 
-# 监听地址。省略时默认 "0.0.0.0:50090"。
-listen = "0.0.0.0:50090"
+# 监听地址。省略时默认 "0.0.0.0:4517"。启动时可用 --port <端口> 临时覆盖端口部分。
+listen = "0.0.0.0:4517"
 
 # 别名 `local` 指向哪个别名。`local` 是保留名，不能在 [aliases] 里单独定义。
 default_alias = "local-main"

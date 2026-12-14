@@ -228,3 +228,61 @@ async fn client_disconnect_cancels_backend_stream() {
     .await;
     assert!(cancelled.is_ok(), "调用方断开后，到后端的请求没有被取消");
 }
+
+/// 读 bustlepipe 的 `/status`。
+async fn status(base: &str) -> serde_json::Value {
+    reqwest::get(format!("{base}/status"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// 流式响应还在往外流的时候算「正在处理」；流完之后归零，并记成一次正常结束的请求。
+#[tokio::test]
+async fn in_flight_counts_open_stream_until_it_ends() {
+    let (base, tx) = setup().await;
+    assert_eq!(status(&base).await["in_flight"], 0);
+
+    let mut resp = start_stream(
+        format!("{base}/v1/chat/completions"),
+        &json!({"model": "local", "stream": true, "messages": []}),
+    )
+    .await;
+    tx.send(bytes("data: {\"model\":\"/real/model/path\",\"n\":1}\n\n"))
+        .await
+        .unwrap();
+    let mut buf = String::new();
+    read_until(&mut resp, &mut buf, "\"n\":1").await;
+
+    // 流还开着：处理函数早已返回，但请求没结束。
+    let s = status(&base).await;
+    assert_eq!(s["in_flight"], 1);
+    assert_eq!(s["requests"]["total"], 0, "流没结束，还不算完成的请求");
+
+    // 后端结束流，调用方读到结尾。
+    drop(tx);
+    tokio::time::timeout(GUARD, async {
+        while resp.chunk().await.unwrap().is_some() {}
+    })
+    .await
+    .expect("等不到流结束");
+
+    // 调用方读到结尾和 bustlepipe 收尾（丢弃流的状态）之间没有先后保证，所以反复查到归零为止；
+    // 每次查询都是一次真实的 HTTP 往返，不靠 sleep 等时间。GUARD 只防卡死。
+    let s = tokio::time::timeout(GUARD, async {
+        loop {
+            let s = status(&base).await;
+            if s["in_flight"] == 0 {
+                return s;
+            }
+        }
+    })
+    .await
+    .expect("流结束后 in_flight 没有归零");
+    assert_eq!(s["requests"]["total"], 1);
+    assert_eq!(s["requests"]["stream_broken"], 0);
+    assert_eq!(s["last_request"]["stream"], "done");
+    assert_eq!(s["last_request"]["alias"], "local-main");
+}
